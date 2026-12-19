@@ -1,5 +1,6 @@
 // Host tesztek: a valódi sketch forgatókönyvei stub API-k felett, forgatókönyvenként külön processzben.
 #include <Arduino.h>
+#include "ap_config.h"
 #include <set>
 #include <algorithm>
 #include <WiFi.h>
@@ -861,7 +862,8 @@ static void scWF2() {
   setup();
   const uint32_t t0 = g_millis;
   bool slept = false, restarted = false;
-  try { while (g_millis - t0 < 20u*60*1000 && logIndex(RELAY_HIGH) < 0) loop(); }
+  // A teljes napló keresése minden 10 ms-os lépésben négyzetes idő lenne.
+  try { while (g_millis - t0 < 20u*60*1000 && g_relayMaxHighMs == 0) loop(); }
   catch (DeepSleepSignal&) { slept = true; } catch (RestartSignal&) { restarted = true; }
   const int ri = serialIndex("Router reset indul.");
   const int mp = ri >= 0 ? uptimeSecAt((size_t)ri) : -1;
@@ -1858,6 +1860,29 @@ static void scCH5() {
   g_httpChunkSize = 0; g_httpBody = "Microsoft NCSI";
 }
 
+static void scCH6() {
+  g_httpCode = 200; g_httpChunked = true;
+  for (const char* raw : { "2\r\nOK\r\n", "3\r\nOK", "2\r\nOKxx0\r\n\r\n", "0;abc\n",
+                           "2\r\nOK\r\n0\r\n", "2\r\nOK\r\n2\r\n" }) {
+    g_httpRawOverride = raw;
+    CHECK(!testInternetHTTP("http://x/", "OK"), "csonka vagy hibas keret");
+  }
+  g_httpRawOverride.clear();
+  g_httpChunked = false; g_httpBody = "OK"; g_httpSize = 3;
+  CHECK(!testInternetHTTP("http://x/", "OK"), "hianyzik egy bajt");
+  g_httpSize = -2; g_httpBody = std::string("OK\0x", 4);
+  CHECK(!testInternetHTTP("http://x/", "OK"), "beagyazott nulla");
+  g_httpSize = -1; g_httpBody = "OK";
+  CHECK(testInternetHTTP("http://x/", "OK"), "hossz nelkul a lezaras jelzi a veget");
+  g_httpSize = -2;
+  g_httpReadMs = 400;
+  g_httpBody = "sikeres";
+  g_millis = 0xFFFFFC00u;
+  const uint32_t t0 = g_millis;
+  CHECK(!testInternetHTTP("http://x/", "sikeres") && g_millis - t0 < 2000,
+        "az ido a teljes torzsre vonatkozik atfordulaskor is");
+}
+
 static void scH5() {
   coldBoot(true, "TestNet", "pw", "", "");
   setup();
@@ -2011,7 +2036,7 @@ static void scP12() {
   const int code = postConfig("  MyNetwork  ", "  titok123  ", "", "");
   CHECK(code == 200, "elfogadja");
   CHECK(g_fs["/ssid.txt"] == "MyNetwork", "az elmentett SSID mar vagott");
-  CHECK(storedPass() == "titok123", "a jelszo is");
+  CHECK(storedPass() == "  titok123  ", "a jelszo szelso szokozei megmaradnak");
   CHECK(serialHas("SSID set to: MyNetwork"), "es a visszajelzes is a vagott ertek");
 }
 
@@ -2595,7 +2620,7 @@ static void scSE10() {
   loop();
 
   int guard = 0;
-  try { while (++guard < 400000 && logIndex(RELAY_HIGH) < 0) loop(); }
+  try { while (++guard < 400000 && g_relayMaxHighMs == 0) loop(); }
   catch (...) {}
   CHECK(logIndex(RELAY_HIGH) >= 0, "router reset elindult");
   wifiSim.lastPass.clear(); g_serialLog.clear();
@@ -2655,6 +2680,21 @@ static void scGW3() {
   CHECK(deviceMode != (DeviceMode)1, "DHCP-nel nem megy AP modba");
   CHECK(resetek >= 1, "a router pingre nem valaszol: router hibakent reset");
   CHECK(!serialHas("sajat gateway"), "a statikus gateway-ellenorzes nem fut");
+}
+
+void runResetState(uint32_t currentMillis);
+static void scGW4() {
+  for (bool early : { true, false }) {
+    coldBoot(true, "TestNet", "pw", "192.168.0.200", "192.168.0.1");
+    setup();
+    pingSim.perTarget["192.168.0.1"] = false;
+    currentState = (State)2;
+    timing.stateStart = g_millis;
+    g_millis += early ? 60000 : 600000;
+    resetDelayProbeLast = early ? timing.stateStart : g_millis;
+    runResetState(g_millis);
+    CHECK(deviceMode == (DeviceMode)0 && currentState == (State)0, "elo internet, tiltott ICMP: nincs AP");
+  }
 }
 
 static void scP16() {
@@ -3465,7 +3505,7 @@ static void scNV11() {
   g_epochNow = 0;
   setup();
 
-  futtat(20u * 60 * 1000, [] { return relayPulses() > 0; });
+  futtat(20u * 60 * 1000, [] { return g_relayMaxHighMs > 0; });
   CHECK(relayPulses() > 0, "az eszkalacio (router reset) lefutott oraszinkron nelkul is");
   CHECK(g_fs.count("/evlog.bin") == 1, "a naplo mentese is sikerult");
   CHECK(!serialHas("1970"), "sehol nem jelenik meg hamis 1970-es datum");
@@ -3598,11 +3638,12 @@ static void scAP7() {
 
   std::string ssid32(32, 'A');
   std::string pass63(63, 'b');
-  const int kod = postConfig((ssid32 + " ").c_str(), (pass63 + " ").c_str(),
+  CHECK(postConfig("Halo", (pass63 + " ").c_str(), "", "") == 500, "64 bajt szokozzel is tul hosszu");
+  const int kod = postConfig((ssid32 + " ").c_str(), pass63.c_str(),
                              " 192.168.1.200 ", " 192.168.1.1 ");
   CHECK(kod == 200, "a hatarertekes ertekek zaro szokozzel is mentodnek");
   CHECK(g_fs["/ssid.txt"] == ssid32, "az SSID a VAGOTT, 32 karakteres ertek");
-  CHECK(storedPass() == pass63, "a jelszo a VAGOTT, 63 karakteres ertek");
+  CHECK(storedPass() == pass63, "a jelszo pontosan 63 bajt");
   CHECK(g_fs["/ip.txt"] == "192.168.1.200", "az IP is vagva");
   CHECK(g_fs["/gateway.txt"] == "192.168.1.1", "es a gateway is");
 
@@ -3869,7 +3910,7 @@ static void scNV8() {
 
 extern uint32_t rtcHeapMagic;
 extern uint32_t rtcHeapRestarts;
-extern uint8_t  rtcCarryResetEvents;
+extern uint16_t rtcCarryResetEvents;
 
 static void scHP1() {
   coldBoot(true, "TestNet", "pw", "", "");
@@ -4005,7 +4046,7 @@ static void scHP4() {
 
   const uint32_t heapMagic = rtcHeapMagic;
   const uint32_t heapRestarts = rtcHeapRestarts;
-  const uint8_t carry = rtcCarryResetEvents;
+  const uint16_t carry = rtcCarryResetEvents;
   coldBoot(true, "TestNet", "pw", "", "", 500, true);
   rtcHeapMagic = heapMagic; rtcHeapRestarts = heapRestarts;
   rtcCarryResetEvents = carry;
@@ -4013,12 +4054,12 @@ static void scHP4() {
   setup();
   CHECK(testState.resetEvents == 3,
         "az ujraindulas utan a router reset szamlalo FOLYTATODIK, nem nullazodik");
-  CHECK(rtcCarryResetEvents == 0xFF,
+  CHECK(rtcCarryResetEvents == 0xFFFF,
         "az atvitelt pontosan EGYSZER hasznaljuk fel");
   CHECK(serialHas("folytatjuk: router reset szamlalo"), "es ezt ki is irja");
 
   coldBoot(true, "TestNet", "pw", "", "", 500, true);
-  rtcHeapMagic = heapMagic; rtcCarryResetEvents = 0xFF;
+  rtcHeapMagic = heapMagic; rtcCarryResetEvents = 0xFFFF;
   setup();
   CHECK(testState.resetEvents == 0,
         "gombos/watchdog ujraindulas utan viszont tiszta lappal indul");
@@ -4168,7 +4209,7 @@ static void scHP9() {
 
 extern uint32_t rtcHeapMagic;
 extern uint32_t rtcHeapRestarts;
-extern uint8_t  rtcCarryResetEvents;
+extern uint16_t rtcCarryResetEvents;
 
 static void scLOG7() {
   coldBoot(false, "", "", "", "");
@@ -4322,7 +4363,7 @@ static void scGWH3() {
   CHECK(rtcCarryResetEvents == 1, "a router reset szamlalo atmegy");
 
   const uint32_t hm = rtcHeapMagic, hr = rtcHeapRestarts;
-  const uint8_t carry = rtcCarryResetEvents;
+  const uint16_t carry = rtcCarryResetEvents;
   coldBoot(true, "TestNet", "pw", "", "", 500, true);
   rtcHeapMagic = hm; rtcHeapRestarts = hr; rtcCarryResetEvents = carry;
   setup();
@@ -4345,11 +4386,12 @@ static void scGWH5() {
     for (int i = 0; i < 200; i++) { resetbutton(); g_millis += 10; }
   } catch (RestartSignal&) { restarted = true; }
   CHECK(restarted, "a reset gomb ujrainditott");
-  CHECK(rtcCarryResetEvents == 0xFF,
+  CHECK(rtcCarryResetEvents == 0xFFFF,
         "gombnyomasnal NINCS atvitel - a felhasznaloi beavatkozas tiszta lap");
 
   const uint32_t hm = rtcHeapMagic, wm = rtcWifiMagic, wo = rtcWifiOutageMin;
-  const uint8_t ce = rtcCarryResetEvents, ws = rtcWifiRestarted;
+  const uint16_t ce = rtcCarryResetEvents;
+  const uint8_t ws = rtcWifiRestarted;
   coldBoot(true, "TestNet", "pw", "", "");
   rtcHeapMagic = hm; rtcCarryResetEvents = ce;
   rtcWifiMagic = wm; rtcWifiRestarted = ws; rtcWifiOutageMin = wo;
@@ -4925,13 +4967,42 @@ static void scFS14() {
 
   printf("     [info] a mentes utan /ssid.txt='%s', /pass.txt hossza=%u\n",
          g_fs["/ssid.txt"].c_str(), (unsigned)g_fs["/pass.txt"].size());
-  CHECK(g_fs["/pass.txt"] != regiPass,
-        "a REGI jelszo mar NINCS meg (a FILE_WRITE megnyitaskor csonkol)");
+  CHECK(g_fs.at("/pass.txt") == regiPass && g_fs.at("/ssid.txt") == "RegiHalozat",
+        "megtelt fajlrendszeren a regi adatok epsegben maradtak");
+  CHECK(!strcmp(ssid, "RegiHalozat") && !strcmp(pass, "regiJelszo"), "a RAM sem valtozott");
 
   g_fsCapacity = 0;
   CHECK(postConfig("UjHalozat", "ujHosszabbJelszo", "", "") == 200,
         "a hely felszabadulasa utan a mentes ujra sikerul");
   CHECK(!g_fs["/pass.txt"].empty(), "es a jelszo helyreall");
+}
+
+static void scFS15() {
+  // Minden egyes atnevezes elott megszakitjuk a mentest, majd ujraindulunk.
+  for (int i = 0; i < 7; ++i) {
+    coldBoot(false, "", "", "", "");
+    setup();
+    CHECK(postConfig("RegiHalozat", "regiJelszo", "", "") == 200, "regi allapot mentve");
+    clearRestartRequest();
+    LittleFS.failRenameAfter = i;
+    AsyncWebServerRequest req;
+    req.addParam("ssid", "UjHalozat"); req.addParam("pass", "ujJelszo");
+    req.addParam("ip", "10.0.0.5"); req.addParam("gateway", "10.0.0.1");
+    req.addParam("outageap", "1");
+    g_handlers["/#2"](&req);
+    CHECK(req._code == 500 && !restartRequested(), "a megszakadas nem siker");
+    LittleFS.failRenameAfter = -1;
+    softReboot(true);
+    if (i == 0) {
+      CHECK(wifiSim.lastSsid == "RegiHalozat" && wifiSim.lastPass == "regiJelszo",
+            "a jelzo elott a regi beallitas marad");
+    } else {
+      CHECK(wifiSim.lastSsid == "UjHalozat" && wifiSim.lastPass == "ujJelszo" &&
+            !strcmp(ipStr, "10.0.0.5") && !strcmp(gatewayStr, "10.0.0.1") && outageApEnabled,
+            "a jelzo utan a teljes uj beallitas lep eletbe");
+    }
+    CHECK(!g_fs.count("/ssid.ready"), "nincs fuggoben maradt mentes");
+  }
 }
 
 static void scLAT1() {
@@ -5082,7 +5153,7 @@ static void scWF10() {
   CHECK(wifiSim.staticApplied, "a netif megkapta a konfigot");
 
   int guard = 0;
-  try { while (++guard < 400000 && logIndex(RELAY_HIGH) < 0) loop(); }
+  try { while (++guard < 400000 && g_relayMaxHighMs == 0) loop(); }
   catch (DeepSleepSignal&) {}
 
   g_httpCode = 200; g_httpBody = "Microsoft Connect Test"; pingSim.ok = true;
@@ -5301,8 +5372,7 @@ static void scOP5() {
   g_httpCode = -1; pingSim.ok = false;
   setup();
   int guard = 0;
-  try { while (++guard < 400000 && logIndex(RELAY_LOW + 0) >= 0
-               && logIndex(RELAY_HIGH) < 0) loop(); } catch (DeepSleepSignal&) {}
+  try { while (++guard < 400000 && g_relayMaxHighMs == 0) loop(); } catch (DeepSleepSignal&) {}
 
   g_httpCode = 200; g_httpBody = "Microsoft Connect Test"; pingSim.ok = true;
   const uint32_t t0 = g_millis;
@@ -6720,88 +6790,81 @@ static void scPG2() {
   CHECK(testInternetPing(IPAddress(1, 1, 1, 1), "teszt"), "a valodi valasz tovabbra is siker");
 }
 
-static const char* kApAbc = "abcdefghjkmnpqrstuvwxyz23456789A";
+void carryLadder();
+void applyLadderCarry();
+static void scCarry255() {
+  coldBoot(true, "TestNet", "pw", "", "");
+  setup();
+  testState.outage = true;
+  testState.resetEvents = 255;
+  carryLadder();
+  testState = TestState();
+  applyLadderCarry();
+  CHECK(testState.outage && testState.resetEvents == 255, "a telitett szamlalo nem ures jelzo");
+}
 
 static void scAPP1() {
   coldBoot(false, "", "", "", "");
   setup();
-  const std::string pw = wifiSim.apPass;
-  printf("     [info] generalt AP jelszo: %s\n", pw.c_str());
-  CHECK(pw.size() == 12, "12 karakter");
-  CHECK(pw != "12345678", "nem a regi univerzalis jelszo");
-  CHECK(pw.find_first_not_of(kApAbc) == std::string::npos,
-        "csak az osszetevesztes-mentes abece betui");
-  CHECK(logIndex("WiFi.mode(AP)") >= 0 && logIndex("WiFi.mode(AP)") < logIndex("esp_random"),
-        "a veletlen a radio bekapcsolasa UTAN keszul (csak ugy valodi veletlen)");
-  CHECK(g_fs.count("/appass.txt") == 1, "elmentette");
-  CHECK(g_fs["/appass.txt"].find(pw) == std::string::npos, "kodolva, nem nyilt szovegkent");
-  CHECK(serialHas(("UJ AP jelszo generalva (irdd fel az eszkozre!): " + pw).c_str()),
-        "a soros porton kiirja, hogy fel lehessen irni");
+  CHECK(wifiSim.apPass == AP_PASSWORD, "a beallito AP fix jelszava");
+  CHECK(!serialHas(AP_PASSWORD), "az AP jelszo nincs a soros naploban");
+  CHECK(!g_fs.count("/appass.txt") && !g_randomCalls, "nincs generalas es flash-iras");
 }
 
 static void scAPP2() {
   coldBoot(false, "", "", "", "");
+  char enc[64]; encodeSecret("RegiJelszo", enc, sizeof(enc));
+  g_fs["/appass.txt"] = enc;
   setup();
-  const std::string pw = wifiSim.apPass;
-  const std::string fajl = g_fs["/appass.txt"];
-  coldBoot(false, "", "", "", "");
-  g_fs["/appass.txt"] = fajl;
-  setup();
-  CHECK(wifiSim.apPass == pw, "ugyanaz a jelszo");
-  CHECK(g_randomCalls == 0, "nem generalt ujat");
-  CHECK(serialHas(("AP beallito portal jelszava: " + pw).c_str()), "indulaskor kiirja");
-
-  coldBoot(true, "TestNet", "pw", "", "");
-  g_fs["/appass.txt"] = fajl;
-  setup();
-  CHECK(serialHas(("AP beallito portal jelszava: " + pw).c_str()), "normal indulaskor is kiirja");
-  coldBoot(true, "TestNet", "pw", "", "");
-  setup();
-  CHECK(g_fs.count("/appass.txt") == 0 && g_randomCalls == 0,
-        "normal uzemben nem general es nem ir flasht");
+  CHECK(wifiSim.apPass == AP_PASSWORD, "frissites utan a regi jelszot figyelmen kivul hagyja");
+  CHECK(g_fs.at("/appass.txt") == enc, "a regi fajlt nem irja at");
+  CHECK(!serialHas("RegiJelszo"), "a regi jelszot sem irja ki");
 }
 
 static void scAPP3() {
-  coldBoot(false, "", "", "", "");
+  coldBoot(true, "TestNet", "pw", "", "");
   setup();
-  const std::string fajl = g_fs["/appass.txt"];
+  startOutageAp();
+  CHECK(wifiSim.apPass == AP_PASSWORD, "a kiesesi AP jelszava is fix");
   try { doWifiReset(); } catch (RestartSignal&) {}
-  CHECK(g_fs["/appass.txt"] == fajl, "az AP jelszo megmaradt");
+  softReboot(false);
+  CHECK(wifiSim.apRunning && wifiSim.apPass == AP_PASSWORD, "wifireset utan is fix");
 }
 
 static void scAPP4() {
   coldBoot(false, "", "", "", "");
-  g_randomState = 0x1111u; g_efuseMac = 0x0000A1B2C3D4E5F6ULL;
+  g_efuseMac = 0x0000A1B2C3D4E5F6ULL;
   setup();
   const std::string pw1 = wifiSim.apPass;
   const bool nev1 = logIndex("WiFi.softAP(ESP-ESP32-C3-B2A1)") >= 0;
   coldBoot(false, "", "", "", "");
-  g_randomState = 0x2222u; g_efuseMac = 0x0000112233445566ULL;
+  g_efuseMac = 0x0000112233445566ULL;
   setup();
-  CHECK(pw1 != wifiSim.apPass, "mas eszkoz, mas jelszo");
-  CHECK(nev1, "az AP neve a MAC utolso ket bajtjat viseli (B2A1)");
-  CHECK(logIndex("WiFi.softAP(ESP-ESP32-C3-2211)") >= 0, "a masik eszkoze mas (2211)");
-  g_efuseMac = 0x0000A1B2C3D4E5F6ULL;
+  CHECK(pw1 == wifiSim.apPass, "ket eszkoz, azonos firmware, azonos jelszo");
+  CHECK(nev1 && logIndex("WiFi.softAP(ESP-ESP32-C3-2211)") >= 0, "kulonbozo AP nevek");
 }
 
 static void scAPP5() {
   coldBoot(false, "", "", "", "");
-  char enc[64]; encodeSecret("rovid", enc, sizeof(enc));
-  g_fs["/appass.txt"] = enc;
+  wifiSim.softApFails = true;
   setup();
-  CHECK(wifiSim.apPass.size() == 12, "uj, ervenyes jelszo");
-  CHECK(wifiSim.softApCount == 1, "az AP elindult");
+  CHECK(!wifiSim.apRunning && g_handlers.empty(), "hibas AP-n nincs webszerver");
+  CHECK(futtat(310000, [] { return false; }) == 0, "sikertelen inditas alatt nem alszik el");
+  CHECK(!serialHas("AP IP address:"), "nincs hamis sikerjelzes");
+  wifiSim.softApFails = false;
+  futtat(11000, [] { return wifiSim.apRunning; });
+  CHECK(wifiSim.apRunning && wifiSim.apPass == AP_PASSWORD, "a kovetkezo proba sikeres");
+  CHECK(apDeadline - g_millis > 299000, "a teljes 5 perc rendelkezesre all");
+  CHECK(relayPulses() == 0, "nincs reset");
 }
 
 static void scAPP6() {
   coldBoot(false, "", "", "", "");
   g_fsWritable = false;
   setup();
-  CHECK(wifiSim.softApCount == 1 && wifiSim.apPass.size() == 12, "az AP elindult");
-  CHECK(serialHas("az AP jelszo mentese nem sikerult"), "figyelmeztet");
-  CHECK(!configWriteInProgress(), "a zarat elengedte");
+  CHECK(wifiSim.apRunning && wifiSim.apPass == AP_PASSWORD, "a fix AP elindult");
+  CHECK(!configWriteInProgress(), "a zar szabad");
 }
-
 
 // Perc szerinti kornyezet: megy-e a HTTP, a router (gateway) pingje es az internet pingje.
 struct FtPerc { bool httpOk; bool gwOk; bool inetOk; bool dnsOk = true; bool kulsoDnsOk = true; };
@@ -6955,7 +7018,7 @@ static void scRD9() {
   catch (RestartSignal&) { restarted = true; }
   CHECK(restarted, "a heap miatt ujraindult");
   const uint32_t hm = rtcHeapMagic, hr = rtcHeapRestarts;
-  const uint8_t ce = rtcCarryResetEvents;
+  const uint16_t ce = rtcCarryResetEvents;
   coldBoot(true, "TestNet", "pw", "", "");
   rtcHeapMagic = hm; rtcHeapRestarts = hr; rtcCarryResetEvents = ce;
   setup();
@@ -7356,7 +7419,7 @@ static void scWFL7() {
   coldBoot(false, "TestNet", "pw", "", "");
   setup();
   CHECK(wifiLadderLevel() == 0 && uiFlags.firstStart, "bekapcsolaskor tiszta lap, 10 perces turelemmel");
-  const int r = futtat(15u * 60 * 1000, [] { return relayPulses() > 0; });
+  const int r = futtat(15u * 60 * 1000, [] { return g_relayMaxHighMs > 0; });
   CHECK(r != 2 && relayPulses() == 1, "hidegindulasnal router reset, ujrainditas nelkul");
 }
 
@@ -7389,7 +7452,7 @@ static void scWFL9() {
   softReboot(true);
   futtat(10u * 60 * 1000, [] { return false; });
   wifiSim.willConnect = false; wifiSim.begun = false;
-  futtat(15u * 60 * 1000, [] { return relayPulses() > 0; });
+  futtat(15u * 60 * 1000, [] { return g_relayMaxHighMs > 0; });
   CHECK(relayPulses() == 1 && wifiLadderLevel() == 2, "masodik kieses: router reset, 2. fok");
   wifiSim.willConnect = true; wifiSim.begun = false;
   g_serialLog.clear();
@@ -7815,7 +7878,7 @@ static void scOA6() {
   g_fs["/outageap.txt"] = "1";
   setup();
   CHECK(outageApEnabled && !outageApActive(), "indulaskor meg nincs AP (turelmi ido)");
-  futtat(15u * 60 * 1000, [] { return relayPulses() > 0; });
+  futtat(15u * 60 * 1000, [] { return g_relayMaxHighMs > 0; });
   CHECK(relayPulses() > 0 && outageApActive(), "a turelmi ido utan: AP es router reset");
 }
 
@@ -8174,6 +8237,7 @@ static const Scenario kScenarios[] = {
   { "SE10: router reset utáni újracsatlakozás is jó jelszóval", scSE10 },
   { "GW1: elérhető gateway esetén a viselkedés változatlan", scGW1 },
   { "GW2: elérhetetlen gateway -> egy reset, majd AP mód + napló", scGW2 },
+  { "GW4: elerheto internet, a gateway nem pingelheto", scGW4 },
   { "GW3: DHCP-nél nincs gateway-ellenőrzés", scGW3 },
   { "P16: a validáció mindkét űrlapon azonos", scP16 },
   { "P17: az IP/gateway mező szóközei vágva validálódnak", scP17 },
@@ -8219,6 +8283,7 @@ static const Scenario kScenarios[] = {
   { "CH2: több darabra vágott választ is összefűz", scCH2 },
   { "CH3: darab-kiterjesztés és nagybetűs hexa", scCH3 },
   { "CH4: szabálytalan keretezés -> bukás, nem találgatás", scCH4 },
+  { "CH6: teljes HTTP valasz es kozos idoablak", scCH6 },
   { "CH5: chunked captive portal sem olvastat végig 50 kB-ot", scCH5 },
 
   { "OP1: a firstStartDelay korán véget ér, ha a hálózat ÉS az internet visszajött", scOP1 },
@@ -8260,7 +8325,7 @@ static const Scenario kScenarios[] = {
   { "AP6: mentes csatolatlan fajlrendszerrel -> tiszta 500", scAP6 },
   { "WF11: a router reset utan sem jon vissza a WiFi", scWF11 },
   { "AP5: aposztrof es tarsai az SSID-ben - HTML escape", scAP5 },
-  { "AP7: mind a negy mezo egyformán turi a beillesztett szokozoket", scAP7 },
+  { "AP7: a szelso szokoz csak a jelszo resze", scAP7 },
   { "AP8: a beallito urlap befer a stream kezdo pufferebe", scAP8 },
   { "AP9: a leghosszabb hibauzenet sem csonkolodik", scAP9 },
   { "LOG7: a /log oldal a legrosszabb esetben is befer a pufferbe", scLOG7 },
@@ -8296,7 +8361,8 @@ static const Scenario kScenarios[] = {
   { "FS11: sorvégek és whitespace a konfigfájlban", scFS11 },
   { "FS12: bináris szemét és túl hosszú fájl - nincs túlcsordulás", scFS12 },
   { "FS13: menet közben megtelő fájlrendszer - a zár felszabadul", scFS13 },
-  { "FS14: félbeszakadt mentés - a régi érték is odavész (rögzített viselkedés)", scFS14 },
+  { "FS15: újraindulás a fájlcserék között", scFS15 },
+  { "FS14: megtelt tárhelyen a régi beállítás megmarad", scFS14 },
   { "LAT1: blokkoló szakaszba eső rövid gombnyomás sem vész el", scLAT1 },
   { "LAT2: a retesz NEM kerüli meg a debounce-t (zajtüske nem indít újra)", scLAT2 },
   { "LAT3: a wifireset gomb reteszelése is működik", scLAT3 },
@@ -8454,11 +8520,12 @@ static const Scenario kScenarios[] = {
   { "QH6: ejjel a Wi-Fi miatti router reset 10 perc kieses utan", scQH6 },
   { "QH7: ejjel a varakozas alatt visszajon a Wi-Fi: nincs reset", scQH7 },
 
-  { "APP1: az elso portal-inditas egyedi, eros AP jelszot general", scAPP1 },
-  { "APP2: az AP jelszo allando, indulaskor kiirva, normal uzemben nincs iras", scAPP2 },
-  { "APP3: a wifireset nem torli az AP jelszot", scAPP3 },
-  { "APP4: ket eszkoz - ket jelszo, ket AP nev", scAPP4 },
-  { "APP5: serult mentett AP jelszo helyett uj", scAPP5 },
+  { "CARRY255: telitett szamlalo is atviheto", scCarry255 },
+  { "APP1: fix AP-jelszo, nincs naplozas vagy mentes", scAPP1 },
+  { "APP2: regi firmware utan is fix", scAPP2 },
+  { "APP3: kiesesi AP es wifireset utan is fix", scAPP3 },
+  { "APP4: azonos jelszo, egyedi halozatnev", scAPP4 },
+  { "APP5: AP inditasi hiba, majd ujraproba", scAPP5 },
   { "APP6: nem irhato fajlrendszer mellett is indul a portal", scAPP6 },
 };
 

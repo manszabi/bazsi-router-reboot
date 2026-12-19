@@ -14,7 +14,7 @@ Az eszköz mindig pontosan egy üzemmódban van.
 | Üzemmód | Mikor | Mit csinál |
 |---|---|---|
 | `MODE_MONITOR` | Van Wi-Fi kapcsolat, vagy épp épül | Internetet tesztel, szükség esetén routert indít újra |
-| `MODE_CONFIG` | Nincs használható Wi-Fi konfiguráció | AP beállító portál (`ESP-<chip>-XXXX`, eszközönként egyedi jelszó – a soros porton, `192.168.4.1`) |
+| `MODE_CONFIG` | Nincs használható Wi-Fi konfiguráció | AP beállító portál (`ESP-<chip>-XXXX`, fix alapjelszó `Bazsi-Setup-32`, `192.168.4.1`) |
 | `MODE_FATAL` | A fájlrendszer nem használható, vagy 3 watchdog reset | Mindkét LED villog, semmi más nem fut |
 
 ---
@@ -179,11 +179,13 @@ A tartalék HTTP teszt öt végpontja (mindig a soron következő jön):
 | 4 | `nmcheck.gnome.org/check_network_status.txt` | GNOME | `NetworkManager is online` |
 | 5 | `connectivitycheck.gstatic.com/generate_204` | Google | **204 No Content** |
 
-Egy ping 4 próbából 2 választ követel (egy elveszett csomag nem kiesés). A
-204-es ellenőrzés szigorúbb a szövegesnél: captive portál nem tud
-`204 No Content`-et adni. A szöveges ellenőrzés legfeljebb 96 bájtot olvas, és
-a `Transfer-Encoding: chunked` keretezést maga bontja le (a `HTTPClient` ezt
-csak a `getString()` útján tenné, az viszont korlátlanul foglalna).
+Egy pingteszthez 4 próbából 2 válasz kell. A HTTP-próba a végponttól
+függően 204-es státuszt vagy 200-as státuszt és ismert szöveget vár.
+A teljes törzs olvasására a fejlécek után 1,5 másodperc jut, a hasznos
+tartalom legfeljebb 96 bájt lehet. Darabolt válasznál a méretsor legfeljebb
+127 karakter, záró nulla méretű darab és üres sor szükséges. A csonka,
+túlméretes vagy beágyazott nullát tartalmazó szöveg sikertelen próba.
+A HTTP-ellenőrzés önmagában nem hitelesíti a végpontot.
 
 > **DNS-szűrő (Pi-hole, AdGuard):** ha egy végpontot tilt, csak az a HTTP teszt
 > bukik; a döntést a két ping hozza, így ez téves resetet nem okoz.
@@ -291,10 +293,11 @@ nincs út sehová – jellemzően **elgépelt statikus IP** miatt, amit a router
 |---|---|
 | A gateway válaszol | a fenti szabályok |
 | Nem válaszol, **először** | router hiba: reset (`GW UNREACH` 1) |
-| A reset után **sem** válaszol | **AP beállító mód**, hogy javítható legyen (`GW UNREACH` 2, `AP MODE` 4) |
+| A reset után sem válaszol **és az internet sem érhető el** | **AP beállító mód**, hogy javítható legyen (`GW UNREACH` 2, `AP MODE` 4) |
 
-> Ha a routered nem válaszol ICMP echóra, statikus IP mellett ez tévesen
-> „elérhetetlen"-t ad – ilyen routernél használj DHCP-t.
+> Ha az internet már elérhető, a figyelés folytatódik akkor is, ha a router
+> tiltja a pinget (`GW4`). Tartós internetkiesés és tiltott ping együtt
+> továbbra is statikus címhibának tűnhet. Ilyen hálózaton célszerű DHCP-t használni.
 
 ### Ha az újracsatlakozás sem sikerül
 
@@ -328,7 +331,7 @@ a státusz LED marad **be**). Utána:
 - **Kiesés alatti saját hálózat** (ha a beállító oldalon be van kapcsolva):
   az ESP-újraindítás után (hidegindulásnál a türelmi idő után) az ESP AP+STA
   módba vált, és a router keresése mellett a saját hálózatát
-  (`ESP-ESP32-C3-XXXX`, az eszközönkénti AP jelszóval) is fenntartja; rajta a
+  (`ESP-ESP32-C3-XXXX`, a beállító AP fix jelszavával) is fenntartja; rajta a
   csak olvasható állapotoldal a `192.168.4.1` címen érhető el. A Wi-Fi
   visszatérésekor leáll. A lépcsőn nem változtat (mérve: az AP 3,3 perccel a
   kiesés után jön fel, a router reset ugyanúgy 5,3 percnél; `OA4`).
@@ -378,7 +381,9 @@ hálózat mindkét esetben ugyanúgy eltűnik.
 
 | Esemény | Időtartam |
 |---|---|
-| Portál elérhető: `192.168.4.1` | |
+| Portál címe | `http://192.168.4.1/` |
+| AP-jelszó | `Bazsi-Setup-32`, [saját fix érték beállítása](README.md#beállítás-usb-és-soros-monitor-nélkül) |
+| Sikertelen beállító AP-indítás | újrapróbálkozás 10 másodpercenként, az öt perc a sikeres indítástól számít |
 | Jelzés: **Wi-Fi LED villog 1 Hz**, státusz LED végig **be** | azonnal |
 | Az űrlap előkitöltése | SSID, IP, gateway a mentett értékkel (HTML-escape-elve), a kiesés-AP kapcsoló a mentett állással; **a jelszó soha** |
 | Kiesés-AP kapcsoló | jelölőnégyzet: „Wi-Fi-kiesés alatt saját hálózat az állapotoldallal”, **alapból ki**; `/outageap.txt` (`"1"`/`"0"`), a wifireset gomb nem törli; csak `0` vagy `1` fogadható el (`OA1`); olvashatatlan fájlnál egyszerűen ki, nem végzetes hiba (`OA2`) |
@@ -387,12 +392,12 @@ hálózat mindkét esetben ugyanúgy eltűnik.
 | Tétlenség után deep sleep | **5 perc** (`AP_TIMEOUT_MS`) az utolsó kéréstől |
 | A nyitva lévő lap keep-alive-ja | **60 mp**-enként `GET /ping` (1 bájt válasz) |
 | Elfogadott IP / gateway | **csak IPv4**, nem `0.0.0.0`, és csak együtt |
-| SSID / jelszó | mentéskor a szélső szóközök levágódnak; **az üres jelszómező a mentett jelszót megtartja**, üres jelszót csak a „Nyílt hálózat” jelölő ment (jelszóval együtt bejelölve: hiba) (`X2`, `X2b`) |
+| SSID / jelszó | a szélső szóközöket az SSID-ből levágjuk, a jelszóban megőrizzük. **Az üres jelszómező a mentett jelszót megtartja**, üres jelszót csak a „Nyílt hálózat” jelölő ment (jelszóval együtt bejelölve: hiba) (`X2`, `X2b`) |
 | Az oldalak nyelve | magyar (ékezet nélkül): űrlap, gomb („Mentes”), mentés utáni és hibaüzenetek, 404 |
-| A jelszó tárolása | összekeverve (`v1:` + hexa), az eFuse MAC-hez kötve |
+| Az otthoni Wi-Fi-jelszó tárolása | összekeverve (`v1:` + hexa), az eFuse MAC-hez kötve |
 | Az alvásból ébredés | **csak a reset gombbal** – időzített ébresztés nincs |
 
-Négy védelem óvja a mentést:
+A mentés közben az alábbi szabályok érvényesek.
 
 - **Amíg a lap nyitva van, nem alszik el.** A beállító oldal (és a naplóoldal)
   60 mp-enként meghívja a `/ping` végpontot, ami újraindítja az 5 perces
@@ -461,7 +466,8 @@ kezelve van – és ami fontosabb, **egyik sem hazudik sikert**.
 
 | Hiba | Viselkedés |
 |---|---|
-| A mentés félbeszakad (megtelt / haldokló flash) | A **régi érték is odavész**: a `FILE_WRITE` már a megnyitáskor csonkol, tehát mire kiderül, hogy az írás nem fér ki, a korábbi tartalom nincs meg. A válasz 500, az eszköz **nem indul újra**, és a következő induláskor üres SSID-vel **AP módba** kerül, ahol újra beállítható (mérve: `FS14`) |
+| Az előkészítés közben megtelik a flash | A mentés HTTP 500 választ ad. A régi beállítás megmarad a RAM-ban és a flashben is (`FS14`). |
+| Áramszünet a mentés közben | A módosított fájlokat és a próbajelzőt először `.new` néven írjuk és ellenőrizzük. A `/ssid.new` → `/ssid.ready` átnevezésig a régi beállítás él. Utána az indulás befejezi a fájlcseréket, utoljára a `/ssid.ready` → `/ssid.txt` cserét. Ha ez sem sikerül, az eszköz hibát jelez és nem próbál csatlakozni (`FS15`). |
 | A fájlrendszer nem csatolható | Konkrét ok kiírása (a `begin()` csak `ESP_FAIL`-nél formáz, hiányzó partíciónál nem), majd végzetes hibajelzés – lásd fent |
 | Hiányzó konfigurációs fájl | `CONFIG_MISSING` – nem hiba, AP beállító portál |
 | A fájl nem nyitható írásra | `writeConfigValue()` `false`-t ad, a mentés nem történik meg |
@@ -568,7 +574,7 @@ teljes egészében felügyelet alatt van:
 | `pinMode`-ok, relé hold feloldása, `Serial.begin()` + max. 3 mp várakozás | nem | ide még nem megy ki soros üzenet, tehát az `initWatchdog()` hibajelzése is elveszne |
 | gombellenőrzés, `checkWatchdogResets()` | **igen** | 3 mp türelem az elengedésre, aztán 3 mp villogás és deep sleep |
 | LittleFS csatolás / **formázás** | **igen** | lásd lent |
-| konfiguráció beolvasása | **igen** | öt rövid fájl |
+| konfiguráció beolvasása | **igen** | legfeljebb hat aktív fájl, szükség esetén a függő mentés helyreállítása |
 | `WiFi.persistent()`, `initWiFi()`, AP portál indítása | **igen** | a Wi-Fi init a legvalószínűbb lefagyási pont; a 20 mp-es várakozás magától etet |
 | `loop()` | **igen** | a core minden `loop()` körben etet (`loopTaskWDTEnabled`) |
 
@@ -761,13 +767,11 @@ ne reagáljon, mint hogy spontán újrainduljon.
 > ellen szoftver nem védhet. Új hardver revízióban a gombot érdemes szabad,
 > nem-strapping lábra tenni (pl. `D2` = GPIO4).
 
-### A mezők validálása – közös szabály
+### A mezők validálása
 
-Mind a négy mező **ugyanúgy** viselkedik: előbb levágjuk a másolás-beillesztés
-szóközeit, és **csak azután** mérjük a hosszt. Enélkül egy határértékes érték
-egyetlen beillesztett záró szóközzel „túl hosszú" hibát adna – holott a vágott
-érték tökéletesen érvényes, és a beolvasás úgyis vágna. A túlméretes érték
-viszont továbbra is hiba: a vágás nem menti meg. (Mérve: `AP7`.)
+Az SSID, az IP és az átjáró mezőből a program a hosszmérés előtt levágja a
+szélső szóközöket. A Wi-Fi-jelszót pontosan a megadott formában menti,
+a szóközökkel együtt legfeljebb 63 bájtig (`P12`, `AP7`).
 
 > A soros portra **csak a négy ismert mezőt** visszhangozzuk, és a hosszt is
 > korlátozzuk (`%.64s`). Az ismeretlen paramétereket amúgy sem dolgozzuk fel,
@@ -779,7 +783,7 @@ viszont továbbra is hiba: a vágás nem menti meg. (Mérve: `AP7`.)
 taskja végzi; egy odaeső gombnyomás félbeszakított írást okozna. A gombok a
 mentés befejeztével működnek tovább (ilyenkor egy új 50 ms-os lenyomás kell).
 
-A wifireset a `/ssid.txt`-t törli **először**: a gomb célja, hogy az eszköz a
+A wifireset a függő mentést is elveti, majd az aktív fájlok közül a `/ssid.txt`-t törli **először**: a gomb célja, hogy az eszköz a
 beállító portálon jöjjön fel, és ezt egyedül ez a fájl dönti el.
 
 **Ha a törlés nem sikerül, az végzetes hiba** (7. fejezet, `FATAL` 4). Ilyenkor
@@ -949,9 +953,9 @@ eltelhet (`RESET_DELAY`):
 
 1. A saját gateway sem érhető el → `GW UNREACH(1)` → **a router kap egy esélyt**:
    újraindítás, majd várakozás.
-2. A várakozás után **újra** ellenőrizzük. Ha a gateway még mindig nem válaszol,
-   a statikus IP a rossz – a routert nincs értelme tovább áramtalanítani, jön az
-   **AP beállító mód**, hogy javítani lehessen.
+2. A várakozás után működő internet mellett folytatódik a figyelés. Ha sem
+   az internet, sem az átjáró nem érhető el, a statikus IP hibás lehet.
+   Az eszköz **AP beállító módba** lép.
 
 Azt, hogy „az első fázis már lefutott", a `currentState == RESET_STATE` és a
 `timing.stateStart` hordozza. Egy újraindulás mindkettőt elveszti – a
@@ -1515,6 +1519,7 @@ A `MODE_MONITOR`-ból van út a másik kettőbe, **visszaút nincs**.
 bazsi-router-reboot/
 ├── bazsi_router_reboot.ino   # Fő sketch: a döntéshozatal (setup, loop, állapotgép)
 │
+├── ap_config.h               # fix AP-jelszó és fordítási ellenőrzés
 ├── limits_config.h           # a konfig mezők méretkorlátai (se állapot, se függvény)
 ├── app_hooks.h               # amit a főmodul ad a moduloknak (szándékosan rövid)
 ├── strutil.h/.cpp            # tiszta szöveg-segédek
@@ -1526,7 +1531,7 @@ bazsi-router-reboot/
 ├── webportal.h/.cpp          # az AP beállító portál és a normál üzemű állapotoldal
 │
 ├── partitions_custom.csv     # Egyedi partíciós tábla: OTA nélkül, 512 KiB LittleFS
-├── test/                     # host tesztkészlet (409 forgatókönyv)
+├── test/                     # host tesztkészlet (413 forgatókönyv)
 │
 ├── README.md                 # belépő: mi ez, és hol mi van
 ├── ATTEKINTES.md             # egyoldalas összefoglaló
@@ -1536,9 +1541,9 @@ bazsi-router-reboot/
 
 A Wi-Fi beállító weboldal a programba van fordítva (`FORM_HEAD` / `FORM_TAIL`
 konstansok + a `sendConfigForm()` generálja a mezőket), a flash `.rodata`
-szekciójában – nincs külön feltöltendő `data/` mappa. A LittleFS-re így csak a
-négy konfigurációs fájl, a kiesés-AP kapcsoló, a mentés utáni próbajelző, az AP jelszó és a mentett napló kerül (`/ssid.txt`,
-`/pass.txt`, `/ip.txt`, `/gateway.txt`, `/outageap.txt`, `/probe.txt`, `/appass.txt`, `/evlog.bin` – ez
+szekciójában – nincs külön feltöltendő `data/` mappa. A LittleFS-re a mentés átmeneti fájljai mellett a
+négy konfigurációs fájl, a kiesés-AP kapcsoló, a mentés utáni próbajelző és a mentett napló kerül (`/ssid.txt`,
+`/pass.txt`, `/ip.txt`, `/gateway.txt`, `/outageap.txt`, `/probe.txt`, `/evlog.bin` – ez
 utóbbi ~1,5 KB, 128 bejegyzés).
 
 ### A modulok
@@ -1546,17 +1551,18 @@ utóbbi ~1,5 KB, 128 bejegyzés).
 Fentről lefelé: minden modul csak a nála lentebb állóktól függ. A `configstore`
 és az `eventlog` közti egyetlen közös pont a fájlrendszer állapota.
 
-| Modul | Sor | Mit birtokol | Mit exportál |
-|---|---:|---|---|
-| **`limits_config.h`** | 8 | a konfig mezők méretkorlátai | 3 konstans, se állapot, se függvény |
-| **`strutil`** | 24 | `trimInPlace()` | 1 függvény |
-| **`secret`** | 86 | a jelszó elfedése a flashben | `encodeSecret()`, `decodeSecretInPlace()` |
-| **`sync`** | 88 | a két task közti osztott állapot | 7 függvény + `evLogMux`, `apDeadline` |
-| **`configstore`** | 240 | a négy mentett érték, a kiesés-AP kapcsoló és a mentés utáni próbajelző, a fájljaik, a LittleFS | a négy puffer, `outageApEnabled`, `readConfigValue()`, `readSecretValue()`, `writeConfigValue()`, `clearConfigValue()`, `staticPairValid()`, `initLittleFS()`, `filesystemReady()` |
-| **`eventlog`** | 517 | a diagnosztikai napló **és** a valós idő (NTP) | `logEvent()`, `saveEventLog()`, `loadEventLogHeader()`, `loadEventLogRange()`, `printEventLogs()`, `eventName()`, `formatEpoch()`, `ensureNtp()`, `applyTimezone()`, `localHour()` |
-| **`netprobe`** | 331 | HTTP végpont-tesztek, ICMP ping, DNS-kérdés | `testInternetHTTP()`, `lastHttpCode()`, `httpCodeLogParam()`, `testInternetPing()`, `buildDnsQuery()`, `dnsResponseOk()`, `testDnsServer()` |
-| **`webportal`** | 844 | az AP beállító portál, az eszközönkénti AP jelszó, a normál üzemű állapotoldal és a kiesés alatti saját hálózat | `startWebPortal()`, `stopWebPortal()`, `startStatusPage()`, `stopStatusPage()`, `startOutageAp()`, `stopOutageAp()`, `outageApActive()`, `touchApDeadline()`, `announceApPassword()` |
-| **`app_hooks.h`** | 31 | amit a főmodul ad a moduloknak | `feedWatchdog()`, `resetbutton()`, `wifiresetbutton()`, `waitWithButtons()`, `printUptime()`, `diagCounters()` |
+| Modul | Mit birtokol | Mit exportál |
+|---|---|---|
+| **`ap_config.h`** | a fix AP-jelszó és ellenőrzése | `AP_PASSWORD` |
+| **`limits_config.h`** | a konfig mezők méretkorlátai | 3 konstans, se állapot, se függvény |
+| **`strutil`** | `trimInPlace()` | 1 függvény |
+| **`secret`** | a jelszó elfedése a flashben | `encodeSecret()`, `decodeSecretInPlace()` |
+| **`sync`** | a két task közti osztott állapot | 7 függvény + `evLogMux`, `apDeadline` |
+| **`configstore`** | a négy mentett érték, a kiesés-AP kapcsoló és a mentés utáni próbajelző, a fájljaik, a LittleFS | a négy puffer, `outageApEnabled`, `readConfigValue()`, `readSecretValue()`, `writeConfigValue()`, `clearConfigValue()`, `saveWifiConfig()`, `finishWifiConfig()`, `discardWifiDraft()`, `staticPairValid()`, `initLittleFS()`, `filesystemReady()` |
+| **`eventlog`** | a diagnosztikai napló **és** a valós idő (NTP) | `logEvent()`, `saveEventLog()`, `loadEventLogHeader()`, `loadEventLogRange()`, `printEventLogs()`, `eventName()`, `formatEpoch()`, `ensureNtp()`, `applyTimezone()`, `localHour()` |
+| **`netprobe`** | HTTP végpont-tesztek, ICMP ping, DNS-kérdés | `testInternetHTTP()`, `lastHttpCode()`, `httpCodeLogParam()`, `testInternetPing()`, `buildDnsQuery()`, `dnsResponseOk()`, `testDnsServer()` |
+| **`webportal`** | az AP beállító portál, a fix AP-jelszó, a normál üzemű állapotoldal és a kiesés alatti saját hálózat | `startWebPortal()`, `stopWebPortal()`, `startStatusPage()`, `stopStatusPage()`, `startOutageAp()`, `stopOutageAp()`, `outageApActive()`, `touchApDeadline()` |
+| **`app_hooks.h`** | amit a főmodul ad a moduloknak | `feedWatchdog()`, `resetbutton()`, `wifiresetbutton()`, `waitWithButtons()`, `printUptime()`, `diagCounters()` |
 
 > A `webportal` kapta a legszorosabb határt, mert ez a program
 > **biztonságkritikus felülete**: ezen megy be a Wi-Fi jelszó. A POST-kezelő,
@@ -1698,6 +1704,11 @@ az első indulás formázza meg magától.
 
 #### PlatformIO
 
+Az alábbi részletet külön ellenőrizd a kiválasztott platformmal. A projekt
+CI-ja Arduino CLI-val és ESP32 core 4.0.0-val fordít. A PlatformIO
+`espressif32` csomagja más Arduino core-t hozhat, és a forrásokat is
+a projekt `src` mappájába kell rendezni.
+
 ```ini
 [env:esp32c3]
 platform = espressif32
@@ -1716,7 +1727,7 @@ board_build.partitions = partitions_custom.csv
 A gyári Arduino sémák vagy két app-partíciót tartanak fenn az OTA-nak
 (`default.csv`: 2 × 1,25 MB), vagy ~1,5 MB fájlrendszert adnak. Ez a program
 egyiket sem használja: **OTA nincs benne** (USB-ről flashelünk), a LittleFS-en
-pedig összesen négy rövid szöveges fájl él. A weboldal a programban van, tehát
+pedig rövid konfigurációs fájlok és a napló vannak. A weboldal a programban van, tehát
 a fájlrendszernek nem kell weblapot tárolnia.
 
 | Név | Típus | Cím | Méret | Mire |
@@ -1784,8 +1795,8 @@ forrásában lettek ellenőrizve (a stubokat a `make stubcheck` is igazolja):
   programból megy ki. A normál üzemű állapotoldal csak olvasható, és csak a
   helyi alhálózatról érhető el (15. fejezet).
 - **A kiesés alatti saját hálózat alapból ki van kapcsolva.** Bekapcsolva csak
-  Wi-Fi-kiesés idejére jelenik meg, ugyanazzal az eszközönkénti jelszóval, mint
-  a beállító mód, és rajta csak a csak olvasható állapotoldal érhető el – a
+  Wi-Fi-kiesés idejére jelenik meg, ugyanazzal a fix jelszóval, mint
+  a beállító mód, és rajta kizárólag az olvasható állapotoldal érhető el – a
   beállító űrlap és a teljes napló nem.
 - A jelszó soha nem kerül ki nyílt szövegként a soros portra, csak a hossza.
 - **A mentett jelszó semmilyen weboldalon nem érhető el**: sem az űrlap
@@ -1795,12 +1806,12 @@ forrásában lettek ellenőrizve (a stubokat a `make stubcheck` is igazolja):
 - **Az előkitöltött értékek HTML-escape-elve mennek ki** (`AP3`). Az SSID
   tetszőleges 32 bájt lehet, idézőjelet és `<` jelet is: escape nélkül az
   előkitöltés maga nyitna XSS-t a saját portálunkon.
-- **Az AP jelszava eszközönként egyedi** (`APP1`–`APP6`): 12 karakter egy
-  32 elemű, összetéveszthető jelek nélküli ábécéből (60 bit), az `esp_random()`
-  hardveres véletlenszám-generátorából – a rádió bekapcsolása UTÁN, mert csak
-  akkor valódi véletlen (`esp_random.h`). Kódolva a `/appass.txt`-ben áll, a
-  wifireset gomb nem törli. Sérült vagy hiányzó fájlnál új jelszó generálódik
-  (a soros port kiírja). Normál üzemben nincs flash-írás.
+- **A két AP jelszava fix** (`APP1`–`APP6`). A firmware figyelmen kívül hagyja
+  a korábbi `/appass.txt` fájlt. Az AP-jelszót nem írja ki a soros portra.
+  A nyilvános alapérték mellett a rádiós hatótávon belül bárki csatlakozhat
+  és beállító módban módosíthatja a konfigurációt. Használj
+  [saját fix értéket](README.md#beállítás-usb-és-soros-monitor-nélkül).
+  A jelszó a lefordított firmware-ben is szerepel.
 - **Ami tudatosan NINCS**, és miért: *flash-titkosítás* (az eFuse égetése
   visszafordíthatatlan – éles eszközön a Wi-Fi jelszó valódi védelméhez ez
   kellene, a mostani kódolás csak elfedés); *OTA frissítés* (hitelesített
@@ -1874,7 +1885,8 @@ ezért egy önmagában kimásolt flash-tartalom kevés hozzá.
 | `wifiInterval` | 30s | Szünet a próbálkozások között |
 | `WIFI_STABLE_MS` | 30 perc | Ennyi stabil Wi-Fi után nullázódik a Wi-Fi-lépcső |
 | `WIFI_GIVEUP_MIN` | 48 óra | Ennyi Wi-Fi nélküli idő után AP beállító mód |
-| `AP_TIMEOUT_MS` | 5 perc | AP mód tétlenség után alvás |
+| `AP_RETRY_MS` | 10 mp | A beállító AP indításának ismétlése hiba esetén |
+| `AP_TIMEOUT_MS` | 5 perc | A beállító AP elalszik az utolsó kérés után |
 
 ---
 
@@ -2080,7 +2092,7 @@ flowchart TD
     PRB -->|"még nem, és letelt a 10 perc"| P3["WiFi.disconnect(true)<br>reconnectWifi(): 3 próba, 30 s szünet<br>(a statikus IP/DNS újra beáll)"]
     PRB -->|"még nem, és van hátra idő"| P2
     P3 -->|sikertelen| GU["wifiFailed() (6. ábra)"]
-    P3 -->|siker| GW2{"Statikus IP, és a gateway<br>továbbra sem pingelhető?"}
+    P3 -->|siker| GW2{"Statikus IP, nincs internet és<br>a gateway sem pingelhető?"}
     GW2 -->|igen| APX["EV_GW_UNREACHABLE(2) + EV_AP_MODE(4)<br>startConfigPortal()<br>(valószínűleg rossz a statikus IP)"]
     GW2 -->|nem| OK["CHECK_STATE"]
 ```
@@ -2113,18 +2125,19 @@ internet-ellenőrzéskor nullázódik. Az áramszünet, a gombok, a mentés utá
 
 ```mermaid
 flowchart TD
-    IN([startConfigPortal]) --> AP["WIFI_AP mód<br>SSID: ESP-ESP32-C3-XXXX (MAC vége)<br>jelszó: eszközönként egyedi (/appass.txt)<br>végpontok: GET / , /ping, /log és POST /"]
-    AP --> IDLE["5 perces tétlenségi visszaszámlálás<br>MINDEN kérés (404 is) újraindítja;<br>a nyitott lap 60 s-onként /ping-el"]
+    IN([startConfigPortal]) --> AP["WIFI_AP mód<br>SSID: ESP-ESP32-C3-XXXX (MAC vége)<br>fix jelszó (ap_config.h)<br>végpontok: GET / , /ping, /log és POST /"]
+    AP -->|indítási hiba, 10 mp múlva| AP
+    AP -->|siker| IDLE["5 perces tétlenségi visszaszámlálás<br>MINDEN kérés (404 is) újraindítja;<br>a nyitott lap 60 s-onként /ping-el"]
     IDLE --> REQ{Kérés típusa}
     REQ -->|"GET /"| FORM["Beépített beállító űrlap (sendConfigForm)<br>SSID/IP/gateway ELŐKITÖLTVE, escape-elve;<br>a jelszó SOHA. A LittleFS-ről semmit<br>nem szolgálunk ki"]
     REQ -->|"GET /log"| LOG["Diagnosztikai napló: reset ok, számlálók,<br>a FÁJL teljes tartalma (max 128), majd az RTC-ből<br>a mentés óta keletkezett rész (max 32)<br>Forrás oszlop: fajl / RTC, kettőzés nincs"]
     REQ -->|"POST /"| FSOK{"fsReady?<br>(csatolva van a LittleFS?)"}
     FSOK -->|nem| E500F["500: LittleFS nem elerheto<br>(partíciós séma hiba)"]
-    FSOK -->|igen| VAL{"1. FÁZIS - validálás:<br>mind a négy mezőn ELŐBB trim, AZTÁN hossz<br>SSID 1-32, jelszó max 63,<br>IP és gateway: IPv4, nem 0.0.0.0<br>statikus IP CSAK párban"}
+    FSOK -->|igen| VAL{"1. FÁZIS - validálás:<br>jelszó változatlan, más mezők széle vágva<br>SSID 1-32, jelszó max 63,<br>IP és gateway: IPv4, nem 0.0.0.0<br>statikus IP CSAK párban"}
     VAL -->|hiba| E500["500 + konkrét indok<br>SEMMI nem íródik ki, a futó konfig<br>sem változik, NINCS újraindítás"]
     VAL -->|"minden mező érvényes"| LOCK{"Zár megszerzése<br>(beginConfigWrite, atomikus)"}
     LOCK -->|"foglalt (wifireset töröl)"| E503["503: próbáld újra<br>egy pillanat múlva"]
-    LOCK -->|ok| SAVE["2. FÁZIS - commit:<br>globálisok + fájlok írása<br>visszaolvasó ellenőrzéssel<br>(jelszó: v1 + XOR-hexa kódolás)<br>savingConfig = false"]
+    LOCK -->|ok| SAVE["2. FÁZIS - commit:<br>átmeneti fájlok, visszaolvasás,<br>átnevezések, majd RAM frissítése<br>(jelszó: v1 + XOR-hexa kódolás)<br>savingConfig = false"]
     SAVE -->|"írási hiba"| E500W["500: LittleFS írási hiba<br>NINCS újraindítás"]
     SAVE -->|ok| R200["200: Mentve. Az ESP ujraindul...<br>restartPending = true"]
     R200 --> DEF["A loop 2 s türelmi idő után<br>(esetleges 2. mentést megvárva)<br>ESP.restart()"]
@@ -2139,7 +2152,7 @@ sequenceDiagram
     participant L as loop task
     B->>W: POST / (ssid, pass, ip, gateway)
     W->>W: savingConfig = true
-    W->>W: validálás + 4 fájl írása és visszaolvasása
+    W->>W: átmeneti fájlok írása, ellenőrzése és átnevezése
     W->>W: savingConfig = false
     W-->>B: 200 "Mentve. Az ESP ujraindul..."
     W->>L: restartPending = true, restartAt = most + 2 s
@@ -2201,4 +2214,4 @@ A **valós idő** (`gettimeofday()`) szintén túléli a deep sleepet – az RTC
 
 *Az ábrák a `bazsi_router_reboot.ino` aktuális állapotát dokumentálják.
 Módosításkor a kóddal együtt frissítendők – a viselkedést a `test/` alatti
-409 forgatókönyves (2424 ellenőrzéses) tesztkészlet rögzíti.*
+413 forgatókönyves tesztkészlet rögzíti.*

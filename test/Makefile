@@ -32,7 +32,7 @@ $(BUILD)/run-san: $(DEPS)
 
 san: $(BUILD)/run-san
 	@echo "=== ASan + UBSan (IDF 6) ==="
-	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1 $(BUILD)/run-san
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 $(BUILD)/run-san
 
 # Sorlefedettség; a covgate küszöb alatt bukik.
 $(BUILD)/run-cov: $(DEPS)
@@ -40,14 +40,14 @@ $(BUILD)/run-cov: $(DEPS)
 
 cov: $(BUILD)/run-cov
 	@rm -f *.gcov $(BUILD)/*.gcda
-	@$(BUILD)/run-cov > /dev/null 2>&1 || true
+	@$(BUILD)/run-cov > $(BUILD)/coverage.log || { cat $(BUILD)/coverage.log; exit 1; }
 	@python3 covreport.py $(BUILD) $(BUILD)/run-cov
 
 COV_MIN ?= 98.8
 
 covgate: $(BUILD)/run-cov
 	@rm -f *.gcov $(BUILD)/*.gcda
-	@$(BUILD)/run-cov > /dev/null 2>&1 || true
+	@$(BUILD)/run-cov > $(BUILD)/coverage.log || { cat $(BUILD)/coverage.log; exit 1; }
 	@python3 covreport.py $(BUILD) $(BUILD)/run-cov $(COV_MIN)
 
 # Forrásszabályok: watchdog-etetés, nincs dinamikus foglalás, átfordulás-biztos idők.
@@ -69,7 +69,7 @@ warn: $(BUILD)/sketch.cpp
 # A HTTP kezelők veremkerete az async_tcp taskon.
 STACK_LIMIT ?= 1200
 
-stack:
+stack: | $(BUILD)
 	@rm -f $(BUILD)/*.su
 	@$(CXX) -std=gnu++17 -O2 -fstack-usage -Istubs -I.. -DESP_IDF_VERSION_MAJOR=6 \
 	        -c ../webportal.cpp -o $(BUILD)/stack.o
@@ -106,9 +106,10 @@ fuzz: $(FUZZBINS)
 	@rc=0; for b in $(FUZZBINS); do \
 	  echo "=== $$b ($(FUZZSEC) mp) ==="; \
 	  mkdir -p corpus/$$(basename $$b); \
-	  ASAN_OPTIONS=detect_leaks=0 $$b corpus/$$(basename $$b) \
+	  ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 $$b corpus/$$(basename $$b) \
 	    -max_total_time=$(FUZZSEC) -print_final_stats=1 -rss_limit_mb=4096 \
-	    2>&1 | grep -E "^#|Done|stat::|ERROR|SUMMARY|crash" | tail -8 || rc=1; \
+	    > $$b.log 2>&1 || { tail -60 $$b.log; rc=1; }; \
+	  tail -8 $$b.log; \
 	done; \
 	if [ $$rc -ne 0 ]; then echo "FUZZING: TALALAT - lasd a crash-* fajlokat"; exit 1; fi; \
 	echo "Fuzzing: mind az ot celpont tisztan futott."

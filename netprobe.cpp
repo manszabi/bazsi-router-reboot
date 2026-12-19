@@ -27,33 +27,26 @@ uint16_t httpCodeLogParam(int code) {
 
 static_assert(PROBE_POLL_MS == 10, "a gomb-pollozas uteme a fomodullal egyezzen");
 
-// Egy bájt legfeljebb timeoutMs várakozással; -1 = lejárt vagy megszakadt (FIN-t a core nem jelez).
-static int readByteBounded(WiFiClient& stream, uint32_t timeoutMs) {
-  const uint32_t start = millis();
-  while ((millis() - start) < timeoutMs) {
-    if (stream.available() > 0) {
-      return stream.read();
-    }
-
-    if (!stream.connected()) {
-      return -1;
-    }
+// A teljes választestnek közös időkerete van, a keretezéssel együtt.
+static int readByteBounded(WiFiClient& stream, uint32_t start) {
+  while (millis() - start < HTTP_READ_TIMEOUT_MS) {
+    if (stream.available() > 0) return stream.read();
+    if (!stream.connected()) return -1;
     resetbutton();
     wifiresetbutton();
     feedWatchdog();
-
     delay(PROBE_POLL_MS);
   }
   return -1;
 }
 
-static size_t readBounded(WiFiClient& stream, char* buf, size_t maxLen, uint32_t timeoutMs) {
-  size_t n = 0;
-  while (n < maxLen) {
-    const int c = readByteBounded(stream, timeoutMs);
-    if (c < 0) {
-      break;
-    }
+static int readBounded(WiFiClient& stream, char* buf, int len) {
+  const uint32_t start = millis();
+  int n = 0;
+  while (n != len) {
+    const int c = readByteBounded(stream, start);
+    if (c < 0) return len < 0 && !stream.connected() ? n : -1;
+    if (n >= (int)HTTP_MAX_PAYLOAD) return -1;
     buf[n++] = (char)c;
   }
   return n;
@@ -66,44 +59,34 @@ static int hexDigitAnyCase(int c) {
   return -1;
 }
 
-// Mint a readBounded(), de lebontja a chunked keretezést (a nyers streamben ott maradnak).
-static size_t readChunked(WiFiClient& stream, char* buf, size_t maxLen, uint32_t timeoutMs) {
+// Csak teljes, szabályos darabfolyam sikeres. A méretsor is korlátos.
+static int readChunked(WiFiClient& stream, char* buf) {
+  const uint32_t start = millis();
   size_t n = 0;
-  // Véges: minden nem záró darab legalább egy bájttal növeli n-t, és n <= maxLen.
   for (;;) {
-    uint32_t size = 0;
+    size_t size = 0;
     bool sawDigit = false;
     bool inExt = false;
-    for (;;) {
-      const int c = readByteBounded(stream, timeoutMs);
-      if (c < 0) return n;
-      if (c == '\n') break;
-      if (c == '\r' || inExt) continue;
+    for (unsigned column = 0; ; ++column) {
+      const int c = readByteBounded(stream, start);
+      if (c < 0 || column >= 128 || c == '\n') return -1;
+      if (c == '\r') break;
+      if (inExt) continue;
       if (c == ';') { inExt = true; continue; }
       const int d = hexDigitAnyCase(c);
-
-      if (d < 0) return n;
-      if (size > (0xFFFFFFFFu - (uint32_t)d) / 16u) return n;
-      size = size * 16u + (uint32_t)d;
+      if (d < 0) return -1;
+      size = size * 16 + (unsigned)d;
+      if (size > HTTP_MAX_PAYLOAD - n) return -1;
       sawDigit = true;
     }
-    if (!sawDigit || size == 0) {
-      return n;
-    }
-    for (uint32_t i = 0; i < size; i++) {
-      if (n >= maxLen) {
-        return n;
-      }
-      const int c = readByteBounded(stream, timeoutMs);
-      if (c < 0) return n;
+    if (!sawDigit || readByteBounded(stream, start) != '\n') return -1;
+    for (size_t i = 0; i < size; ++i) {
+      const int c = readByteBounded(stream, start);
+      if (c < 0) return -1;
       buf[n++] = (char)c;
     }
-
-    for (uint8_t i = 0; i < 2; i++) {
-      const int c = readByteBounded(stream, timeoutMs);
-      if (c < 0) return n;
-      if (c == '\n') break;
-    }
+    if (readByteBounded(stream, start) != '\r' || readByteBounded(stream, start) != '\n') return -1;
+    if (size == 0) return (int)n;
   }
 }
 
@@ -141,18 +124,15 @@ bool testInternetHTTP(const char* url, const char* expectedResponse) {
       Serial.print("Unexpected payload size: ");
       Serial.println(len);
     } else {
-      const size_t want = (len >= 0) ? (size_t)len : HTTP_MAX_PAYLOAD;
       char payload[HTTP_MAX_PAYLOAD + 1];
-
-      const size_t n = chunked
-                         ? readChunked(client, payload, HTTP_MAX_PAYLOAD, HTTP_READ_TIMEOUT_MS)
-                         : readBounded(client, payload, want, HTTP_READ_TIMEOUT_MS);
-      payload[n] = '\0';
-      trimInPlace(payload);
-      result = (strcmp(payload, expectedResponse) == 0);
-
+      const int n = chunked ? readChunked(client, payload) : readBounded(client, payload, len);
+      if (n >= 0 && !memchr(payload, '\0', (size_t)n)) {
+        payload[n] = '\0';
+        trimInPlace(payload);
+        result = strcmp(payload, expectedResponse) == 0;
+        if (!result) Serial.println(payload);
+      }
       if (!result) {
-        Serial.println(payload);
         Serial.println("Hamis ertek!");
       }
     }

@@ -100,6 +100,14 @@ public:
     g_fs[p] = "";
     return File(p, true);
   }
+  int failRenameAfter = -1;
+  bool rename(const char* from, const char* to) {
+    if (!g_fsWritable || !g_fs.count(from) || failRenameAfter == 0) return false;
+    if (failRenameAfter > 0) --failRenameAfter;
+    g_fs[to] = g_fs.at(from);
+    g_fs.erase(from);
+    return true;
+  }
   bool remove(const char* p) { if (!g_fsRemoveOk) return false; return g_fs.erase(p) > 0; }
   bool remove(const String& p) { return remove(p.c_str()); }
   size_t totalBytes() { return g_fsCapacity ? g_fsCapacity : 1048576; }

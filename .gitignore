@@ -15,3 +15,6 @@ test/corpus/
 test/crash-*
 test/leak-*
 test/timeout-*
+
+# Helyi, fix AP-jelszo
+/ap_local.h
