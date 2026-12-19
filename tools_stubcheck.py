@@ -128,6 +128,13 @@ def main():
           True)
 
     wg = szoveg(keres(gyokerek, 'libraries/WiFi/src/WiFiGeneric.h'))
+    allit("WiFiGenericClass::mode() visszateresi tipusa",
+          egy(wg, r'(\w+) mode\(wifi_mode_t\);'),
+          egy(stub_wifi, r'(\w+) mode\(int m\)'))
+    fs = szoveg(keres(gyokerek, 'libraries/FS/src/FS.h'))
+    allit("FS::rename() ket utvonallal",
+          egy(fs, r'(\w+) rename\(const char \*pathFrom, const char \*pathTo\);'),
+          egy(szoveg(GYOKER / 'test/stubs/LittleFS.h'), r'(\w+) rename\(const char\* from, const char\* to\)'))
     allit("WiFiGenericClass::setSleep(bool) visszateresi tipusa",
           egy(wg, r'(\w+) setSleep\(bool enabled\);'),
           egy(stub_wifi, r'(\w+) setSleep\(bool enabled\)'))
@@ -150,7 +157,7 @@ def main():
           bool(re.search(r'uint8_t operator\[\]\(int index\) const;', ia)),
           bool(re.search(r'uint8_t operator\[\]\(int i\) const', stub_ard)))
     er = szoveg(keres(gyokerek, 'esp_hw_support/include/esp_random.h'))
-    allit("esp_random() szignaturaja (az AP jelszo veletlenje)",
+    allit("esp_random() szignaturaja (a DNS-kerdes azonositoja)",
           bool(re.search(r'uint32_t esp_random\(void\);', er)),
           bool(re.search(r'uint32_t esp_random\(void\);', szoveg(GYOKER / 'test/stubs/esp_random.h'))))
     allit("esp_random(): bekapcsolt Wi-Fi mellett valodi veletlen (a dokumentalt feltetel)",

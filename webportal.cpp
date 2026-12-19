@@ -4,7 +4,7 @@
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <string.h>
-#include "esp_random.h"
+#include "ap_config.h"
 
 #include "app_hooks.h"
 #include "configstore.h"
@@ -100,64 +100,6 @@ const char FORM_TAIL[] =
   KEEPALIVE_JS_LIT
   "</main></body></html>";
 
-// Eszközönként egyedi AP jelszó: 12 karakter, 32 elemű, összetéveszthető jelek nélküli ábécé.
-constexpr size_t AP_PASS_LEN = 12;
-static_assert(AP_PASS_LEN >= 8 && AP_PASS_LEN <= 63, "AP jelszo: 8-63 karakter (WPA2)");
-static const char kApPassAlphabet[] = "abcdefghjkmnpqrstuvwxyz23456789A";
-static_assert(sizeof(kApPassAlphabet) - 1 == 32, "az abece pontosan 32 elemu (& 31)");
-const char apPassPath[] = "/appass.txt";
-static char apPass[PASS_MAX_LEN + 1] = { 0 };
-
-static bool loadApPassword() {
-  if (!filesystemReady()) {
-    return false;
-  }
-  char raw[SECRET_ENC_MAX + 1];
-  if (readSecretValue(LittleFS, apPassPath, raw, sizeof(raw)) != CONFIG_OK) {
-    return false;
-  }
-  decodeSecretInPlace(raw);
-  const size_t n = strlen(raw);
-  if (n < 8 || n > PASS_MAX_LEN) {
-    return false;
-  }
-  strlcpy(apPass, raw, sizeof(apPass));
-  return true;
-}
-
-static void printApPassword(const char* elotag) {
-  Serial.print(elotag);
-  Serial.println(apPass);
-}
-
-void announceApPassword() {
-  if (loadApPassword()) {
-    printApPassword("AP beallito portal jelszava: ");
-  }
-}
-
-// Betölti, vagy generál és ment egyet; csak bekapcsolt AP-mód után (az esp_random() így valódi véletlen).
-static void ensureApPassword() {
-  if (loadApPassword()) {
-    return;
-  }
-  for (size_t i = 0; i < AP_PASS_LEN; i++) {
-    apPass[i] = kApPassAlphabet[esp_random() & 31u];
-  }
-  apPass[AP_PASS_LEN] = '\0';
-  printApPassword("UJ AP jelszo generalva (irdd fel az eszkozre!): ");
-
-  char enc[SECRET_ENC_MAX + 1];
-  bool mentve = false;
-  if (filesystemReady() && encodeSecret(apPass, enc, sizeof(enc)) && beginConfigWrite()) {
-    mentve = writeConfigValue(LittleFS, apPassPath, enc);
-    endConfigWrite();
-  }
-  if (!mentve) {
-    Serial.println("FIGYELEM: az AP jelszo mentese nem sikerult - csak erre a munkamenetre ervenyes.");
-  }
-}
-
 // Az előkitöltött értékek escape-elése (az SSID tetszőleges bájt lehet).
 static void printHtmlEscaped(AsyncResponseStream* r, const char* s) {
   for (const char* p = s; *p != '\0'; p++) {
@@ -240,11 +182,9 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
         if (failReason == nullptr) failReason = "Ervenytelen SSID (1-32 karakter, nem csak szokoz).";
       }
     } else if (name == PARAM_PASS) {
-      strlcpy(candidate, val.c_str(), sizeof(candidate));
-      trimInPlace(candidate);
-
-      if (val.length() < sizeof(candidate) && strlen(candidate) <= PASS_MAX_LEN) {
-        strlcpy(d.pass, candidate, sizeof(d.pass));
+      // A szélső szóköz is lehet a Wi-Fi-jelszó része.
+      if (val.length() <= PASS_MAX_LEN && strlen(val.c_str()) == val.length()) {
+        strlcpy(d.pass, val.c_str(), sizeof(d.pass));
 
         // A puffer elég voltát a fenti static_assert garantálja.
         d.passSet = encodeSecret(d.pass, d.passEnc, sizeof(d.passEnc));
@@ -358,18 +298,20 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
 }
 
 static bool commitConfigDraft(const ConfigDraft& d) {
-  bool saveOk = true;
+  if (!saveWifiConfig(d.ssid, d.passSet ? d.passEnc : nullptr,
+                      d.ipSet ? d.ip : nullptr, d.gwSet ? d.gateway : nullptr,
+                      d.outageApSet ? (d.outageAp ? "1" : "0") : nullptr)) {
+    return false;
+  }
   strlcpy(ssid, d.ssid, sizeof(ssid));
   Serial.print("SSID set to: ");
   Serial.println(ssid);
-  saveOk &= writeConfigValue(LittleFS, ssidPath, ssid);
 
   if (d.passSet) {
     strlcpy(pass, d.pass, sizeof(pass));
     Serial.print("Password set to: ");
     Serial.print((unsigned)strlen(pass));
     Serial.println(" chars");
-    saveOk &= writeConfigValue(LittleFS, passPath, d.passEnc);
   }
   if (d.ipSet) {
     strlcpy(ipStr, d.ip, sizeof(ipStr));
@@ -379,7 +321,6 @@ static bool commitConfigDraft(const ConfigDraft& d) {
       Serial.print("IP Address set to: ");
       Serial.println(ipStr);
     }
-    saveOk &= writeConfigValue(LittleFS, ipPath, ipStr);
   }
   if (d.gwSet) {
     strlcpy(gatewayStr, d.gateway, sizeof(gatewayStr));
@@ -389,19 +330,13 @@ static bool commitConfigDraft(const ConfigDraft& d) {
       Serial.print("Gateway set to: ");
       Serial.println(gatewayStr);
     }
-    saveOk &= writeConfigValue(LittleFS, gatewayPath, gatewayStr);
   }
   if (d.outageApSet) {
     outageApEnabled = d.outageAp;
     Serial.print("Kieses alatti AP: ");
     Serial.println(outageApEnabled ? "be" : "ki");
-    saveOk &= writeConfigValue(LittleFS, outageApPath, outageApEnabled ? "1" : "0");
   }
-  // A próbajelző hiánya nem rontja el a mentést: ilyenkor az RTC-jelző viszi (áramszünetet nem él túl).
-  if (saveOk && !writeConfigValue(LittleFS, probePath, "1")) {
-    Serial.println("A probajelzo nem irhato - aramszunet eseten a megszokott szabalyok elnek.");
-  }
-  return saveOk;
+  return true;
 }
 
 // Validálás, majd a konfigzár alatt írás és halasztott újraindítás.
@@ -745,9 +680,7 @@ void startOutageAp() {
   }
   char apName[32];
   makeApName(apName, sizeof(apName));
-  WiFi.mode(WIFI_AP_STA);
-  ensureApPassword();
-  if (!WiFi.softAP(apName, apPass)) {
+  if (!WiFi.mode(WIFI_AP_STA) || !WiFi.softAP(apName, AP_PASSWORD)) {
     Serial.println("A kieses alatti AP nem indult el.");
     WiFi.mode(WIFI_STA);
     return;
@@ -769,15 +702,18 @@ void stopOutageAp() {
 }
 
 // A LittleFS-ről semmit nem szolgálunk ki (a /pass.txt-t is kiadná).
-void startWebPortal() {
+bool startWebPortal() {
   Serial.println("Setting AP (Access Point)");
 
   char apName[32];
   makeApName(apName, sizeof(apName));
   outageAp = false;
-  WiFi.mode(WIFI_AP);
-  ensureApPassword();
-  WiFi.softAP(apName, apPass);
+  if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(apName, AP_PASSWORD)) {
+    WiFi.softAPdisconnect(true);
+    Serial.println("A beallito AP nem indult el, ujraprobaljuk.");
+    return false;
+  }
+  touchApDeadline();
   Serial.print("AP SSID: ");
   Serial.println(apName);
   Serial.print("AP IP address: ");
@@ -808,6 +744,7 @@ void startWebPortal() {
   });
 
   server.begin();
+  return true;
 }
 
 void stopWebPortal() {

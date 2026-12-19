@@ -53,3 +53,9 @@ bool writeConfigValue(fs::FS& fs, const char* path, const char* message);
 bool clearConfigValue(fs::FS& fs, const char* path);
 
 bool fileMatches(fs::FS& fs, const char* path, const char* value, size_t len);
+
+// A portál a konfigzár alatt ment. A nullptr értékű mező változatlan marad.
+bool saveWifiConfig(const char* network, const char* encodedPass, const char* ip,
+                    const char* gateway, const char* outage);
+bool finishWifiConfig();
+bool discardWifiDraft();

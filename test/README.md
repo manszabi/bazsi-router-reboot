@@ -90,7 +90,7 @@ Egyetlen forgatókönyv futtatása név-előtag alapján (a bináris a `make` ut
 
 ## Lefedett esetek
 
-**409 forgatókönyv, 2424 ellenőrzés. Sorlefedettség: 99,32%.**
+**413 forgatókönyv. Az ellenőrzések számát a tesztfutás végén, a sorlefedettséget a `make covgate` kimenetében találod.**
 
 ### A watchdog-etetés globális invariánsa
 
@@ -192,7 +192,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `RL1` | Relé: a 90 másodperces reset pulzus hossza |
 | `R5`, `R7` | **A dokumentált idők mérése**: a rossz jelszó csak a 2. próbától látszik; a felismerési idő router hibánál 150 mp (élő DNS) / 168 mp (halott DNS) |
 | `H1`–`H8` | HTTP teszt: CR/LF vágás, hibás státusz, captive portal, Content-Length nélküli válasz, beragadt szerver, **204-es ellenőrzés**, a tartalék HTTP teszt végpont-sorrendje |
-| `CH1`–`CH5` | **Chunked keretezés**: egy és több darab, darab-kiterjesztés, nagybetűs hexa, szabálytalan és túlcsorduló méret, 50 kB-os darabfolyam |
+| `CH1`–`CH6` | **Chunked keretezés**: egy és több darab, darab-kiterjesztés, nagybetűs hexa, szabálytalan és túlcsorduló méret, 50 kB-os darabfolyam, hiányzó lezárás, beágyazott NUL, közös időkeret átforduláskor |
 | `PG1`–`PG3` | Ping: 2-a-4-ből szabály és korai kilépés; az **ESPping 1.0.5 fantom-sikere** (el sem küldött csomagra igaz) bukásnak számít |
 | `C1` | Konfig fájlok írása/olvasása, csonkítás, hiányzó fájl |
 | `B1` | Gomb debounce: zajtüske vs. tartós nyomás |
@@ -211,7 +211,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `LOG1`–`LOG3` | **Naplóoldal**: emberi olvasásra készül (szöveges reset ok, nap/óra/perc/mp uptime, `Param` jelmagyarázat, ami nem ütközik a táblázatcella-mintával); **semmilyen konfigurációs érték nem jelenik meg**; a körpuffer körbefordulása után is pontosan 32 sor |
 | `LOG4`–`LOG5` | **A napló írása**: pislákoló Wi-Fi mellett egy `WIFI LOST` sorozatból csak az első kerül be (ugyanaz a szabály, mint a `TEST FAIL`-nél), a soros port sem árad meg; a naplózás **nem nyúl a fájlrendszerhez** (nem hoz létre fájlt, üres tárral is működik) és **nem ágyaz kritikus szakaszt kritikus szakaszba** |
 | `LOG6` | **A napló túlcsordulása**: az írási pozíció körbefordul a 32 biten, de a méret kettő hatványa, ezért az index folytonos marad (a 40 írásból mind a 32 legutóbbi megvan, egyik sem kétszer); a `/log` a fordulás után is ép, és egyik olvasó sem indexel ki |
-| `FS11`–`FS14` | **Fájlkezelés hibainjektálással**: sorvégek (CRLF) és csupa-whitespace tartalom, bináris szemét és beágyazott NUL, a puffernél hosszabb fájl (csonkolás túlcsordulás nélkül), menet közben megtelő fájlrendszer (a **zár felszabadul**, a gombok tovább működnek), és a félbeszakadt mentés rögzített viselkedése |
+| `FS11`–`FS15` | **Fájlkezelés hibainjektálással**: sorvégek (CRLF) és csupa-whitespace tartalom, bináris szemét és beágyazott NUL, a puffernél hosszabb fájl (csonkolás túlcsordulás nélkül), menet közben megtelő fájlrendszer (a **zár felszabadul**, a gombok tovább működnek), a régi érték megőrzése és újraindítás a mentés hét átnevezési lépésénél |
 | `FS1`–`FS10` | LittleFS hibák: csatolás, írásvédettség, megtelt tár, **néma írási hiba**, csonka olvasás, törlés tartalék útvonala |
 | `FT1`–`FT8` | Végzetes hiba: betölthetetlen konfig vs. „nincs még konfig", LED-villogás, gombok |
 | `WF1`–`WF6` | Csatlakozási hiba: hidegindulásnál 10 perc türelem + 3 próba, majd router reset (12 perc); működés közben 3 próba, majd ESP-újraindítás |
@@ -222,7 +222,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `GWH1`–`GWH5` | **Mi marad meg egy heap-újraindulás után**: a router reset utáni **ellenőrző ablakban** nincs önkéntes újraindulás (a gateway-eszkaláció kétfázisú, és a fázisokat összekötő állapot nem vinne át) – mutációval ellenőrizve; az ablak végén a döntés rendesen megszületik (AP mód a helyes indoklással); a teljes leltár arról, mi vész el, és miért olcsó újraszámolni; gombnyomásnál a Wi-Fi-lépcső is tiszta lappal indul |
 | `NV1`–`NV11` | **A napló mentése a fájlrendszerre**: kimegy a három fontos pillanatban (és a relé kapcsolása **előtt**); az írás sikerességét visszaolvasás ellenőrzi, a néma írási hibát is elkapva; a mentés atomikusan szerzi meg a zárat és fel is oldja, foglalt zárnál kimarad; mentés közben nincs gombos újraindulás és másik írás; a lap a **frissebbet** tölti be (élő RTC → RTC, áramszünet után → fájl); hiányzó, üres, csonka, rossz magic-ű és hazudós fejlécű fájl **egyike sem okoz gondot**, mindkettő üresnél nincs napló a lapon; NTP időbélyeg; a félúton bukó betöltés nem hagy kevert puffert; **minden alvás** menti a naplót (nem csak az időzített), és csatolatlan fájlrendszernél magától kimarad; végül az **óraszinkron minden kapcsolati úton elindul** – a korai kilépéseken is, ahol az `initWiFi()` nem fut le; és **sikertelen NTP mellett** a teljes eszkaláció végigfut, a `/log` a darabszám-alapú szabályra esik vissza, `-` áll az Idő oszlopban, és sehol nincs hamis 1970-es dátum |
 | `NV12`–`NV16` | **A naplómentés hibaútjai**: megtelt fájlrendszer (rövid írás), a **flash kímélése** (változás nélkül nem írunk újra), a „mentve: …" időbélyeg, és az olvashatatlan fájlrendszer három ága – írás után lehetetlen visszaolvasás, megnyithatatlan naplófájl a lapon, félbeszakadó fejléc-átugrás |
-| `NV15`, `AP5`–`AP7`, `WF11` | **A lefedettség-mérésből előkerült vakfoltok**: mind a **10 indulási ok** emberi neve a `/log` oldalon (plusz a nem nevesített `ESP_RST_USB`); **aposztróf** és társai az SSID-ben (a HTML-escape ezen ága sosem futott le); mentés csatolatlan fájlrendszerrel → tiszta 500; a „router reset után sem jött vissza a WiFi" hibaág; és hogy **mind a négy mező egyformán tűri** a beillesztett szóközöket (a határértékes érték záró szóközzel is mentődik, a túlméretes viszont továbbra is hiba) |
+| `NV15`, `AP5`–`AP7`, `WF11` | **A lefedettség-mérésből előkerült vakfoltok**: mind a **10 indulási ok** emberi neve a `/log` oldalon (plusz a nem nevesített `ESP_RST_USB`); **aposztróf** és társai az SSID-ben (a HTML-escape ezen ága sosem futott le); mentés csatolatlan fájlrendszerrel → tiszta 500; a „router reset után sem jött vissza a WiFi" hibaág; a jelszó szélső szóközeinek megőrzése és a többi mező körbevágása |
 | `LOG7`–`LOG9` | **A naplózás változásainak utóhatásai**: a megnőtt `/log` oldal (Idő oszlop, Forrás sor, két új eseménykód) a legrosszabb esetben – tele körpuffer, valós időbélyegekkel – is **4546 bájt**, tehát belefér a stream 6144 bájtos kezdő pufferébe; egy soros porton keresztüli firmware frissítés után a **régi elrendezésű** RTC napló érvénytelen (a magic egyben verziójelző); és a `wifireset` a naplófájlt szándékosan **nem** törli |
 | `CC1`–`CC3` | **Két task, egy memória**: a portál futása alatt a `loop` egyetlen `WiFi.begin()`-t sem ad ki (tehát a konfigurációs puffereket nem olvassa), miközben mentések érkeznek; ugyanez a `MODE_FATAL` ágon, ahol a webszerver **még fut**; és két mentés között a négy puffer mindig **együtt** vált át |
 | `E1`–`E6` | Végponttól végpontig: egészséges ciklus, router reset, AP mód, gombok, visszatérő WiFi |
@@ -251,7 +251,9 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `WL1`–`WL2` | Wi-Fi-vesztés **rossz jelszóval** → AP mód, router reset nélkül; jelszóhiba nélkül marad a reset |
 | `SP1`–`SP3` | **Statikus IP pár**: azonos /24, nem .0/.255, nem azonos; régi rossz konfig → DHCP; a portál nem menti |
 | `PW1` | A jelszó vezető/záró szóköze megmarad, a CR/LF nem |
-| `APP1`–`APP6` | **Eszközönként egyedi AP jelszó**: 12 karakter, a rádió bekapcsolása után generálva, kódolva mentve, újraindulás és wifireset után is ugyanaz, egyedi AP név, sérült fájl → új jelszó, nem írható fájlrendszer mellett is indul |
+| `APP1`–`APP6` | Fix jelszó mindkét AP-hoz, régi fájl figyelmen kívül hagyása, egyedi hálózatnév, újrapróbálkozás, újraindítás, Wi-Fi-reset és írásvédett tárhely |
+| `GW4` | Statikus IP és tiltott gateway-ping mellett a működő internet megakadályozza a téves AP módot |
+| `CARRY255` | A 255-ös telített számláló is megmarad újraindításkor |
 | `SERL` | A soros `/log` parancs is működik |
 | `BTN4` | **A reset gomb is atomikusan szerzi meg a konfigzárat** újraindítás előtt (regresszió: korábban csak a gyors jelző-ellenőrzést végezte, a `wifiresetbutton()`-nal ellentétben) |
 | `SE11` | Az `onlineProbe()` `WiFi.begin()`-je is a **nyílt** jelszót adja, nem a `v1:` kódolt alakot |
@@ -266,20 +268,21 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 A név-előtag **prefix**, nem pontos egyezés: a `P1` így a `P1`, `P10`–`P19`
 eseteket is futtatja.
 
-### Ami szándékosan fedetlen
+### A lefedettség korlátai
 
-A `make cov` két sort jelez, mindkettő a **két task közötti valódi verseny**
-védőága, amit egyszálú host-futás nem tud előállítani:
+A `make cov` kiírja az adott fordításban el nem ért sorokat. A két task
+valódi párhuzamos működését szimulációval csak részben lehet ellenőrizni.
+Két példa a nehezen elérhető védőágakra következik.
 
 | Hol | Miért nem érhető el egyszálú futásban |
 |---|---|
 | `resetbutton()` reteszelt ágának `return`-je | a `restartFromButton()` csak akkor tér vissza, ha a konfigzár foglalt – a gyors kapu ugyanezt a jelzőt nézi mikroszekundumokkal korábban |
 | `wifiresetbutton()` reteszelt ágának `return`-je | ugyanaz a `doWifiReset()`-tel |
 
-Minden más sor lefut: a korábban szerkezetileg elérhetetlen záró `return`-ök és
-védelmi ágak (a `readChunked()` darabszám-korlátja, a `testInternetPing()` záró
-`return`-je, a `localtime_r` hibaága, a jelszókódolás puffer-hibája) a kódból
-kikerültek.
+A lefedettségi küszöb mellett a tesztprogram kilépési kódját is ellenőrizzük.
+A teljes kimenetet a `build/coverage.log` tartalmazza. A fuzz futások naplói
+a `build/fuzz-*.log` fájlokba kerülnek. Egyetlen hibás célpont is buktatja
+a `make fuzz` futását.
 
 ## Fontos
 
@@ -439,7 +442,7 @@ réteget rögzíti, és külön ellenőrzi, hogy az ablak tényleg **nyitva volt
 
 ## A stubok igazolása: `make stubcheck`
 
-**A teljes host-tesztkészlet érvényessége ezen áll.** Mind a 2424 ellenőrzés a
+**A teljes host-tesztkészlet érvényessége ezen áll.** Minden ellenőrzés a
 `test/stubs/` alatti modelleken keresztül lát: ha egy stub téved, a teszt
 **zöld**, az eszköz meg hibázik – és semmi nem szólna.
 
@@ -448,7 +451,7 @@ száma valaha megváltozik, a sketch továbbra is lefordul, minden teszt zöld m
 (a teszt is a saját konstansát használja), és az eszköz **egy másik lábat**
 kapcsolgatna.
 
-Amit összevet (66 állítás):
+Az összevetés 81 állítást ellenőriz, köztük a `WiFi.mode()` és az `FS::rename()` visszatérési típusát.
 
 | | |
 |---|---|

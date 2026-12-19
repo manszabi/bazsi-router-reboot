@@ -7,7 +7,7 @@
 // Tétlenség után az AP mód elalszik; minden kérés kitolja.
 constexpr uint32_t AP_TIMEOUT_MS = 5 * 60 * 1000;
 
-void startWebPortal();
+bool startWebPortal();
 
 void stopWebPortal();
 
@@ -22,8 +22,5 @@ void startOutageAp();
 void stopOutageAp();
 
 bool outageApActive();
-
-// Az eszközönkénti AP jelszó kiírása a soros portra (ha már van).
-void announceApPassword();
 
 void touchApDeadline();

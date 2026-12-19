@@ -18,8 +18,8 @@ segít, egyre ritkábban próbálja újra.
 
 1. Bekapcsolás után, mentett Wi-Fi nélkül, az eszköz saját hozzáférési pontot
    indít: `ESP-ESP32-C3-XXXX`.
-2. A jelszava **eszközönként egyedi**: a soros monitoron jelenik meg
-   (115200 baud). Írd fel egy címkére.
+2. A fix alapjelszó **`Bazsi-Setup-32`**. USB és soros monitor nélkül is
+   csatlakozhatsz. A nyilvános alapérték [fordítás előtt módosítható](README.md#beállítás-usb-és-soros-monitor-nélkül).
 3. Csatlakozz, nyisd meg a `192.168.4.1` címet, add meg a Wi-Fi nevét és
    jelszavát (statikus IP-hez az IP-t és a gateway-t is).
 
@@ -27,7 +27,7 @@ segít, egyre ritkábban próbálja újra.
 
 Percenként megnézi, van-e internet: ping az `1.1.1.1`-re, ha nem válaszol, a
 `8.8.8.8`-ra, és ha az sem, egy HTTP teszt (öt üzemeltető közül a soron
-következő). Bármelyik siker elég, és mindent nulláz.
+következő). Bármelyik siker lezárja az internetkiesést. A DNS és a Wi-Fi külön számlálót használ.
 
 ## Ha nincs internet
 

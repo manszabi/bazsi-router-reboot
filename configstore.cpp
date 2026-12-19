@@ -183,3 +183,56 @@ bool clearConfigValue(fs::FS& fs, const char* path) {
   Serial.println("- FAILED to clear file!");
   return false;
 }
+
+// Az SSID átnevezése jelzi, hogy minden módosítás visszaolvasva, publikálható.
+// A többi fájl egyenkénti, atomi cseréje áramszünet után folytatható.
+// A jelző az utolsó átnevezéssel maga lesz az új /ssid.txt.
+static constexpr char READY_SSID[] = "/ssid.ready";
+static constexpr char NEXT_SSID[] = "/ssid.new";
+struct PendingFile {
+  const char* temp;
+  const char* target;
+};
+static const PendingFile pending[] = {
+  { "/pass.new", passPath }, { "/ip.new", ipPath }, { "/gateway.new", gatewayPath },
+  { "/outageap.new", outageApPath }, { "/probe.new", probePath }
+};
+
+bool finishWifiConfig() {
+  if (!LittleFS.exists(READY_SSID)) return true;
+  for (const auto& file : pending) {
+    if (LittleFS.exists(file.temp) && !LittleFS.rename(file.temp, file.target)) return false;
+  }
+  return LittleFS.rename(READY_SSID, ssidPath);
+}
+
+static bool removeIfPresent(const char* path) {
+  return !LittleFS.exists(path) || LittleFS.remove(path);
+}
+
+bool discardWifiDraft() {
+  if (!removeIfPresent(READY_SSID) || !removeIfPresent(NEXT_SSID)) return false;
+  for (const auto& file : pending) {
+    if (!removeIfPresent(file.temp)) return false;
+  }
+  return true;
+}
+
+bool saveWifiConfig(const char* network, const char* encodedPass, const char* ip,
+                    const char* gateway, const char* outage) {
+  if (!finishWifiConfig() || !discardWifiDraft()) return false;
+  const char* values[] = { encodedPass, ip, gateway, outage, "1" };
+  static_assert(sizeof(values) / sizeof(values[0]) == sizeof(pending) / sizeof(pending[0]),
+                "Minden fajlhoz kell egy ertek");
+  for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+    if (values[i] && !writeConfigValue(LittleFS, pending[i].temp, values[i])) {
+      discardWifiDraft();
+      return false;
+    }
+  }
+  if (!writeConfigValue(LittleFS, NEXT_SSID, network) || !LittleFS.rename(NEXT_SSID, READY_SSID)) {
+    discardWifiDraft();
+    return false;
+  }
+  return finishWifiConfig();
+}

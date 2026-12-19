@@ -11,11 +11,12 @@ typedef int wl_status_t;
 #define WIFI_AP_STA 3
 
 extern bool g_httpStall;
+inline uint32_t g_httpReadMs = 0;
 
 class WiFiClient : public Stream {
 public:
   virtual bool connected() { return g_httpStall ? true : (pos_ < data_.size()); }
-  int read() override { return pos_ < data_.size() ? (unsigned char)data_[pos_++] : -1; }
+  int read() override { if (g_httpReadMs) delay(g_httpReadMs); return pos_ < data_.size() ? (unsigned char)data_[pos_++] : -1; }
   int available() override { return (int)(data_.size() - pos_); }
   void setData(const std::string& d) { data_ = d; pos_ = 0; }
 private:
@@ -92,11 +93,12 @@ public:
     return true;
   }
 
-  void mode(int m) {
+  bool mode(int m) {
     wifiSim.mode = m;
     simLog(m == WIFI_AP ? "WiFi.mode(AP)" : m == WIFI_AP_STA ? "WiFi.mode(AP_STA)" : "WiFi.mode(STA)");
     if (m == WIFI_AP) { wifiSim.begun = false; }
     if (m == WIFI_STA) { wifiSim.apRunning = false; }
+    return true;
   }
   void begin(const char* s, const char* p) {
     wifiSim.lastPass = p ? p : "";

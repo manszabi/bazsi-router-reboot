@@ -191,6 +191,9 @@ volatile uint32_t btnWifiResetDownAt = 0;
 
 // A korai kilépés próbáinak órái.
 uint32_t resetDelayProbeLast = 0;
+constexpr uint32_t AP_RETRY_MS = 10000;
+bool portalReady = false;
+uint32_t portalAttemptAt = 0;
 uint32_t firstStartProbeLast = 0;
 
 // Heap-felügyelet állapota.
@@ -231,11 +234,11 @@ volatile uint8_t staDisconnectReason = 0;
 
 // Szándékos (heap, Wi-Fi) újraindulásnál átvitt internet-lépcső (RTC_NOINIT, egyszer használjuk fel).
 constexpr uint32_t HEAP_MAGIC = 0x42415A48UL;
-constexpr uint8_t  CARRY_NONE = 0xFF;
+constexpr uint16_t CARRY_NONE = 0xFFFF;  // 255 még érvényes, telített számláló.
 constexpr uint32_t CARRY_NO_OUTAGE = 0xFFFFFFFFUL;
 RTC_NOINIT_ATTR uint32_t rtcHeapMagic;
 RTC_NOINIT_ATTR uint32_t rtcHeapRestarts;
-RTC_NOINIT_ATTR uint8_t  rtcCarryResetEvents;
+RTC_NOINIT_ATTR uint16_t rtcCarryResetEvents;
 RTC_NOINIT_ATTR uint32_t rtcCarryOutageAgoMin;
 RTC_NOINIT_ATTR uint32_t rtcCarryResetAgoMin;
 
@@ -338,11 +341,11 @@ void carryLadder() {
 
 // Az átvitt lépcső visszaállítása - pontosan egyszer; az órák az indulás előtti percekre állnak.
 void applyLadderCarry() {
-  if (rtcCarryResetEvents == CARRY_NONE) {
+  if (rtcCarryResetEvents > 255) {
     return;
   }
   const uint32_t now = millis();
-  testState.resetEvents = rtcCarryResetEvents;
+  testState.resetEvents = (uint8_t)rtcCarryResetEvents;
   rtcCarryResetEvents = CARRY_NONE;
   testState.outage = (rtcCarryOutageAgoMin != CARRY_NO_OUTAGE);
   if (testState.outage) {
@@ -1234,7 +1237,7 @@ void doWifiReset() {
 void clearWifiConfigAndRestart() {
   Serial.println("RESET saved wifi data!");
 
-  bool cleared = true;
+  bool cleared = discardWifiDraft();
   cleared &= clearConfigValue(LittleFS, ssidPath);
   cleared &= clearConfigValue(LittleFS, passPath);
   cleared &= clearConfigValue(LittleFS, ipPath);
@@ -1387,7 +1390,8 @@ void startConfigPortal() {
   timing.blinkLast = millis();
   uiFlags.blinkOn = false;
 
-  startWebPortal();
+  portalReady = startWebPortal();
+  portalAttemptAt = millis();
 }
 
 void setup() {
@@ -1476,7 +1480,8 @@ void setup() {
       enterFatal("A LittleFS nem csatolhato, a wifi konfiguracio nem toltheto be.");
     }
   } else {
-    ConfigStatus st = CONFIG_OK;
+    // Áramkimaradás után csak a teljes beállítást engedjük a Wi-Fi-hez.
+    ConfigStatus st = finishWifiConfig() ? CONFIG_OK : CONFIG_ERROR;
     if (readConfigValue(LittleFS, ssidPath, ssid, sizeof(ssid)) == CONFIG_ERROR) st = CONFIG_ERROR;
 
     {
@@ -1530,7 +1535,6 @@ void setup() {
   Serial.print((unsigned)strlen(pass));
   Serial.println(" chars password loaded");
 
-  announceApPassword();
   Serial.println(ipStr);
   Serial.println(gatewayStr);
 
@@ -1615,7 +1619,11 @@ void handleConfigMode(uint32_t currentMillis) {
   resetbutton();
   wifiresetbutton();
 
-  if (!configWriteInProgress() && !restartRequested() &&
+  if (!portalReady && currentMillis - portalAttemptAt >= AP_RETRY_MS) {
+    portalReady = startWebPortal();
+    portalAttemptAt = millis();
+  }
+  if (portalReady && !configWriteInProgress() && !restartRequested() &&
       (int32_t)(currentMillis - apDeadline) >= 0) {
     apSleep();
   }
@@ -1808,7 +1816,8 @@ void runResetState(uint32_t currentMillis) {
   }
   digitalWrite(wifiledPin, HIGH);
 
-  if (gatewayUnreachable()) {
+  // A működő internet bizonyítja az útvonalat akkor is, ha a router tiltja az ICMP-t.
+  if (!earlyOnline && gatewayUnreachable() && !internetOk()) {
     printUptime();
     Serial.println("A router ujrainditasa utan sem elerheto a gateway.");
     Serial.println("Valoszinuleg rossz a statikus IP - AP beallito mod.");
