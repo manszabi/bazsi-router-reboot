@@ -18,6 +18,8 @@ A kiinduló verzió a [3017693](https://github.com/manszabi/bazsi-router-reboot/
 
 A [fix AP-jelszó](README.md#beállítás-usb-és-soros-monitor-nélkül) mindkét AP-módhoz tartozik, és azonos firmware mellett minden eszközön azonos. A hálózat neve továbbra is eszközfüggő. A beállító portálon a csatlakozott kliens módosíthatja a konfigurációt. A kieséskor választható AP csak állapotot mutat. A korábbi `/appass.txt` fájl érintetlen marad. A firmware cseréjéhez továbbra is helyi feltöltés kell, OTA nincs.
 
+48 óra folyamatos Wi-Fi-kiesés után az ESP beállító módba lép. Öt perc tétlenség után elalszik. A D1 reset gombbal ébresztheted fel.
+
 ## Más projektekből átvett elvek
 
 - A [WiFiManager](https://github.com/tzapu/WiFiManager#password-protect-the-configuration-access-point) külön kezeli az AP nevét, jelszavát és a portál időkorlátját. Itt a jelszó ellenőrzése már fordításkor megtörténik.
@@ -27,10 +29,9 @@ A [fix AP-jelszó](README.md#beállítás-usb-és-soros-monitor-nélkül) mindk�
 ## Fennmaradó kockázatok és fejlesztési sorrend
 
 1. **Elveszett beállítások csatolási hibánál.** A `LittleFS.begin(true)` egyes hibáknál formázhat. Az új mentési folyamat ezt nem védi ki. A következő hardveres próbán külön kell kezelni a gyárilag üres és a korábban használt partíciót. A későbbi változat csak igazoltan üres tárhelyen vagy külön fizikai jóváhagyás után formázzon.
-2. **Hosszú leállás felügyelet nélkül.** A jelenlegi szabály szerint 48 óra Wi-Fi-kiesés után beállító mód, majd öt perc tétlenség után gombos ébresztésű alvás következik. A később helyreálló Wi-Fi önmagában nem ébreszt. Távoli telephelyhez érdemes külön, időzített újrapróbálkozást adni, a relé várakozási idejének megőrzésével. Ez üzemeltetési döntés, ezért a mostani működés változatlan.
-3. **Bizonytalan hitelesítési hiba.** Mentés után a 15-ös és 204-es bontási ok gyenge rádiókapcsolatnál is előfordulhat. A jelenlegi program ilyenkor törölheti az új beállítást. Következő lépésként az utolsó igazoltan működő konfiguráció külön megőrzése javasolt.
-4. **Hálózati korlátok.** A `HTTPClient::GET()` kapcsolódási és fejlécvárakozása külön időkerettel fut. A törzs korlátja erre nem vonatkozik. A darabolt válasz utólagos fejlécmezőit a szűk próbafeldolgozó nem kezeli. Tiltott ICMP és tartós WAN-hiba együtt továbbra is félreérthető. Ha a router szűri a pinget, DHCP ajánlott.
-5. **Fordítás megismételhetősége.** Az Arduino CLI és a CI-ben rögzített verziók adják az ellenőrzött utat. A dokumentált PlatformIO-példát külön, verzióhoz kötött környezetben érdemes CI-ba emelni, mielőtt éles telepítés alapja lesz.
+2. **Bizonytalan hitelesítési hiba.** Mentés után a 15-ös és 204-es bontási ok gyenge rádiókapcsolatnál is előfordulhat. A jelenlegi program ilyenkor törölheti az új beállítást. Következő lépésként az utolsó igazoltan működő konfiguráció külön megőrzése javasolt.
+3. **Hálózati korlátok.** A `HTTPClient::GET()` kapcsolódási és fejlécvárakozása külön időkerettel fut. A törzs korlátja erre nem vonatkozik. A darabolt válasz utólagos fejlécmezőit a szűk próbafeldolgozó nem kezeli. Tiltott ICMP és tartós WAN-hiba együtt továbbra is félreérthető. Ha a router szűri a pinget, DHCP ajánlott.
+4. **Fordítás megismételhetősége.** Az Arduino CLI és a CI-ben rögzített verziók adják az ellenőrzött utat. A dokumentált PlatformIO-példát külön, verzióhoz kötött környezetben érdemes CI-ba emelni, mielőtt éles telepítés alapja lesz.
 
 ## Ellenőrzési eredmények
 
