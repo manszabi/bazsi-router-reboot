@@ -38,12 +38,12 @@ static_assert(SECRET_ENC_MAX >= SECRET_PREFIX_LEN + 2 * (sizeof(ConfigDraft::pas
   bool gwSet        = false;
 };
 
+// Egyetlen szerver a 80-as porton. Két külön szerverrel az állapotoldal utáni portálindítás megbukna: a kiszolgált
+// kapcsolatok 2 percig TIME_WAIT-ben maradnak, és addig a port nem foglalható újra (ERR_USE).
 static AsyncWebServer server(80);
-
-// Az állapotoldal külön szerver: sosem fut egyszerre az AP portállal.
-static AsyncWebServer statusServer(80);
-static bool statusHandlersSet = false;
-static bool statusRunning = false;
+static bool handlersSet = false;
+// Mit szolgál ki: igaz = beállító portál, hamis = csak olvasható állapotoldal. Az async_tcp task olvassa.
+static volatile bool portalMode = false;
 // A Wi-Fi-kiesés alatti saját hálózat fut-e (AP+STA).
 static bool outageAp = false;
 constexpr uint16_t STATUS_EVENTS = 20;
@@ -114,6 +114,11 @@ static void printHtmlEscaped(AsyncResponseStream* r, const char* s) {
   }
 }
 
+// Az érték közepén lévő NUL (%00) utáni részt a C-sztringként olvasó kód csendben elhagyná.
+static bool hasNul(const String& val) {
+  return strlen(val.c_str()) != val.length();
+}
+
 // A jelszót soha nem töltjük elő.
 static void sendConfigForm(AsyncWebServerRequest* request) {
   AsyncResponseStream* r = request->beginResponseStream("text/html", FORM_STREAM_BYTES);
@@ -123,7 +128,7 @@ static void sendConfigForm(AsyncWebServerRequest* request) {
   printHtmlEscaped(r, ssid);
   r->print(F("\"></label>"));
 
-  r->print(F("<label>Jelszo<input name=\"pass\" type=\"password\" maxlength=\"63\" autocomplete=\"off\">"
+  r->print(F("<label>Jelszo<input name=\"pass\" type=\"password\" minlength=\"8\" maxlength=\"63\" autocomplete=\"off\">"
              "</label><small>Uresen hagyva a mentett jelszo marad.</small>"
              "<label><input type=\"checkbox\" name=\"open\" value=\"1\">Nyilt halozat "
              "(jelszo nelkul)</label>"));
@@ -172,7 +177,7 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
       strlcpy(candidate, val.c_str(), sizeof(candidate));
       trimInPlace(candidate);
 
-      if (val.length() < sizeof(candidate)
+      if (val.length() < sizeof(candidate) && !hasNul(val)
           && strlen(candidate) <= SSID_MAX_LEN && candidate[0] != '\0') {
         d.ssidProvided = true;
         strlcpy(d.ssid, candidate, sizeof(d.ssid));
@@ -183,24 +188,24 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
       }
     } else if (name == PARAM_PASS) {
       // A szélső szóköz is lehet a Wi-Fi-jelszó része.
-      if (val.length() <= PASS_MAX_LEN && strlen(val.c_str()) == val.length()) {
+      if (val.length() <= PASS_MAX_LEN && !hasNul(val)) {
         strlcpy(d.pass, val.c_str(), sizeof(d.pass));
 
         // A puffer elég voltát a fenti static_assert garantálja.
         d.passSet = encodeSecret(d.pass, d.passEnc, sizeof(d.passEnc));
       } else {
-        Serial.println("Password too long!");
+        Serial.println("Invalid password!");
         saveOk = false;
-        if (failReason == nullptr) failReason = "A jelszo tul hosszu (max 63 karakter).";
+        if (failReason == nullptr) failReason = "Ervenytelen vagy tul hosszu jelszo (8-63 karakter).";
       }
     } else if (name == PARAM_IP) {
       strlcpy(candidate, val.c_str(), sizeof(candidate));
       trimInPlace(candidate);
       IPAddress testIP;
-      if (candidate[0] == '\0') {
+      if (candidate[0] == '\0' && !hasNul(val)) {
         d.ip[0] = '\0';
         d.ipSet = true;
-      } else if (val.length() < sizeof(candidate)
+      } else if (val.length() < sizeof(candidate) && !hasNul(val)
                  && strlen(candidate) <= IPSTR_MAX_LEN && testIP.fromString(candidate)
                  && isUsableIPv4(testIP)) {
         strlcpy(d.ip, candidate, sizeof(d.ip));
@@ -229,10 +234,10 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
       strlcpy(candidate, val.c_str(), sizeof(candidate));
       trimInPlace(candidate);
       IPAddress testIP;
-      if (candidate[0] == '\0') {
+      if (candidate[0] == '\0' && !hasNul(val)) {
         d.gateway[0] = '\0';
         d.gwSet = true;
-      } else if (val.length() < sizeof(candidate)
+      } else if (val.length() < sizeof(candidate) && !hasNul(val)
                  && strlen(candidate) <= IPSTR_MAX_LEN && testIP.fromString(candidate)
                  && isUsableIPv4(testIP)) {
         strlcpy(d.gateway, candidate, sizeof(d.gateway));
@@ -262,6 +267,12 @@ static bool parseConfigPost(AsyncWebServerRequest* request, ConfigDraft& d,
     }
   } else if (d.passSet && d.pass[0] == '\0') {
     d.passSet = false;
+  } else if (d.passSet && strlen(d.pass) < PASS_MIN_LEN) {
+    saveOk = false;
+    if (failReason == nullptr) {
+      failReason = "A jelszo tul rovid (legalabb 8 karakter). Nyilt halozathoz hagyd uresen, "
+                   "es jelold be a nyilt halozatot.";
+    }
   }
 
   if (!d.ssidProvided) {
@@ -541,8 +552,8 @@ static void sendDiagnosticLog(AsyncWebServerRequest* request) {
              "3 = az internet el, de a router DNS-e 10 perce hallgat</li>"
              "</ul>"));
   r->print(F("<p><i>Az uptime minden indulaskor nullarol indul, ezert a "
-             "BOOT sorok jelzik az ujraindulasokat. A naplo az "
-             "aramtalanitast nem eli tul.</i></p>"
+             "BOOT sorok jelzik az ujraindulasokat. Aramtalanitas utan csak a "
+             "\"fajl\" forrasu sorok maradnak meg.</i></p>"
              "<p><a href=\"/\">Vissza a beallitasokhoz</a></p>"));
 
   r->print(KEEPALIVE_JS);
@@ -639,28 +650,69 @@ static void sendStatusPage(AsyncWebServerRequest* request) {
   request->send(r);
 }
 
-void startStatusPage() {
-  if (statusRunning) {
-    return;
+// A portál élő kapcsolata kitolja az alvási határidőt; normál üzemben nincs mit kitolni.
+static void sendNotFound(AsyncWebServerRequest* request) {
+  if (portalMode) {
+    touchApDeadline();
   }
-  if (!statusHandlersSet) {
-    statusServer.on("/", HTTP_GET, [](AsyncWebServerRequest* request) { sendStatusPage(request); });
-    statusServer.onNotFound([](AsyncWebServerRequest* request) {
-      request->send(404, "text/plain", "Nem talalhato");
-    });
-    statusHandlersSet = true;
-  }
-  statusServer.begin();
-  statusRunning = true;
-  Serial.println("Allapotoldal elinditva (csak olvashato, csak a helyi halozatrol).");
+  request->send(404, "text/plain", "Nem talalhato");
 }
 
-void stopStatusPage() {
-  if (!statusRunning) {
+// Az útvonalak egyszer kerülnek be; hogy melyik él, azt kérésenként a portalMode dönti el.
+static void setHandlers() {
+  if (handlersSet) {
     return;
   }
-  statusServer.end();
-  statusRunning = false;
+  handlersSet = true;
+
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
+    if (!portalMode) {
+      sendStatusPage(request);
+      return;
+    }
+    touchApDeadline();
+    sendConfigForm(request);
+  });
+
+  server.on("/", HTTP_POST, [](AsyncWebServerRequest* request) {
+    if (!portalMode) {
+      sendNotFound(request);
+      return;
+    }
+    handleConfigPost(request);
+  });
+
+  server.on("/ping", HTTP_GET, [](AsyncWebServerRequest* request) {
+    if (!portalMode) {
+      sendNotFound(request);
+      return;
+    }
+    touchApDeadline();
+    request->send(200, "text/plain", "1");
+  });
+
+  server.on("/log", HTTP_GET, [](AsyncWebServerRequest* request) {
+    if (!portalMode) {
+      sendNotFound(request);
+      return;
+    }
+    sendDiagnosticLog(request);
+  });
+
+  server.onNotFound(sendNotFound);
+}
+
+// Már figyelő szervernél hatástalan; a könyvtár a sikertelen indítást csak naplózza, ezért az állapotát kérdezzük.
+static bool startServer() {
+  setHandlers();
+  server.begin();
+  return server.state() == LISTEN;
+}
+
+void startStatusPage() {
+  portalMode = false;
+  Serial.println(startServer() ? "Allapotoldal elinditva (csak olvashato, csak a helyi halozatrol)."
+                               : "Az allapotoldal webszervere nem indult el.");
 }
 
 static void makeApName(char* out, size_t outSize) {
@@ -701,7 +753,7 @@ void stopOutageAp() {
   Serial.println("A Wi-Fi visszajott - a kieses alatti AP leallt.");
 }
 
-// A LittleFS-ről semmit nem szolgálunk ki (a /pass.txt-t is kiadná).
+// A LittleFS-ről semmit nem szolgálunk ki (a /pass.txt-t is kiadná). Ismételt hívásnál a már futó AP változatlan marad.
 bool startWebPortal() {
   Serial.println("Setting AP (Access Point)");
 
@@ -713,37 +765,16 @@ bool startWebPortal() {
     Serial.println("A beallito AP nem indult el, ujraprobaljuk.");
     return false;
   }
+  if (!startServer()) {
+    Serial.println("A beallito oldal: a webszerver nem indult el, ujraprobaljuk.");
+    return false;
+  }
   touchApDeadline();
+  portalMode = true;
   Serial.print("AP SSID: ");
   Serial.println(apName);
   Serial.print("AP IP address: ");
   Serial.println(WiFi.softAPIP());
-
-  server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
-    touchApDeadline();
-    sendConfigForm(request);
-  });
-
-  server.on("/ping", HTTP_GET, [](AsyncWebServerRequest* request) {
-    touchApDeadline();
-    request->send(200, "text/plain", "1");
-  });
-
-  server.on("/log", HTTP_GET, [](AsyncWebServerRequest* request) {
-    touchApDeadline();
-    sendDiagnosticLog(request);
-  });
-
-  server.onNotFound([](AsyncWebServerRequest* request) {
-    touchApDeadline();
-    request->send(404, "text/plain", "Nem talalhato");
-  });
-
-  server.on("/", HTTP_POST, [](AsyncWebServerRequest* request) {
-    handleConfigPost(request);
-  });
-
-  server.begin();
   return true;
 }
 

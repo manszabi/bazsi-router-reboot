@@ -55,7 +55,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     const bool post = (nevIdx & 0x80) == 0;
     if ((nevIdx & 0x7F) < 4) {
-      req.addParam(kNames[nevIdx & 0x7F], ertek.c_str(), post);
+      req.addRawParam(kNames[nevIdx & 0x7F], ertek, post);  // a NUL bájtot is átadja, mint a valódi URL-dekódoló
     } else {
       szabadNev = "f" + std::to_string(nevIdx);
       req.addParam(szabadNev.c_str(), ertek.c_str(), post);

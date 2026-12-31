@@ -12,6 +12,9 @@ class AsyncWebParameter {
 public:
   AsyncWebParameter(const char* n, const char* v, bool post = true)
     : n_(n), v_(v), post_(post) {}
+  // Tetszoleges bajtok (a kozepen NUL is): a valodi konyvtar a %00-t igy adja tovabb.
+  AsyncWebParameter(const char* n, const String& v, bool post = true)
+    : n_(n), v_(v), post_(post) {}
   const String& name() const { return n_; }
   const String& value() const { return v_; }
   bool isPost() const { return post_; }
@@ -40,6 +43,9 @@ public:
   IPAddress remoteIP() const { return _remote; }
 };
 
+// A 80-as port modellje: az eppen figyelo szerver kezeloi, es mikor szolgalt ki utoljara kerest.
+extern uint32_t g_lastServedAt;
+
 class AsyncWebServerRequest {
 public:
   AsyncClient _client;
@@ -51,41 +57,73 @@ public:
   void addParam(const char* n, const char* v, bool post = true) {
     _params.push_back(AsyncWebParameter(n, v, post));
   }
+  void addRawParam(const char* n, const std::string& v, bool post = true) {
+    _params.push_back(AsyncWebParameter(n, String(v.data(), v.size()), post));
+  }
   size_t params() const { return _params.size(); }
   const AsyncWebParameter* getParam(size_t i) const { return &_params[i]; }
   const AsyncWebParameter* getParam(int i) const { return &_params[(size_t)i]; }
-  void send(int c, const char*, const String& b) { _code = c; _body = b.c_str(); }
-  void send(int c, const char*, const char* b) { _code = c; _body = b ? b : ""; }
+  void send(int c, const char*, const String& b) { kesz(c); _body = b.c_str(); }
+  void send(int c, const char*, const char* b) { kesz(c); _body = b ? b : ""; }
 
   void send(fs::FS&, const char* path, const char*) {
-    if (path && g_fs.count(path)) { _code = 200; _body = "<file>"; }
-    else { _code = 404; _body = ""; }
+    if (path && g_fs.count(path)) { kesz(200); _body = "<file>"; }
+    else { kesz(404); _body = ""; }
   }
   AsyncResponseStream* beginResponseStream(const char*, size_t = 1460) {
     _stream = new AsyncResponseStream(); return _stream;
   }
-  void send(AsyncResponseStream* r) { _code = 200; _body = r->out; delete r; _stream = nullptr; }
+  void send(AsyncResponseStream* r) { kesz(200); _body = r->out; delete r; _stream = nullptr; }
   AsyncResponseStream* _stream = nullptr;
+private:
+  void kesz(int c) { _code = c; g_lastServedAt = g_millis != 0 ? g_millis : 1; }
 };
 
 typedef std::function<void(AsyncWebServerRequest*)> ArRequestHandlerFunction;
 
-// Az elso letrehozott szerver (az AP portal) kezeloi a g_handlers-be, a masodike (allapotoldal) a g_statusHandlers-be.
+// Ami kivulrol latszik a 80-as porton: az eppen figyelo szerver kezeloi (ures, ha senki nem figyel).
 extern std::map<std::string, ArRequestHandlerFunction> g_handlers;
-extern std::map<std::string, ArRequestHandlerFunction> g_statusHandlers;
-extern int g_serverCount;
-extern bool g_statusServerRunning;
+class AsyncWebServer;
+extern const AsyncWebServer* g_listening;
+// Ennyi soron kovetkezo begin() bukjon el (pl. elfogyott a memoria).
+extern int g_serverBeginFails;
+
+enum tcp_state { CLOSED = 0, LISTEN = 1 };
+
+// A valaszt a szerver zarja le, ezert a kapcsolat nala marad TIME_WAIT-ben: 2 * CONFIG_LWIP_TCP_MSL (60 mp).
+// Addig egy uj begin() ugyanarra a portra ERR_USE hibaval elbukik (az AsyncTCP nem ad SO_REUSEADDR-t).
+constexpr uint32_t TCP_TIME_WAIT_MS = 120000;
 
 class AsyncWebServer {
 public:
-  AsyncWebServer(int) : id_(g_serverCount++) {}
+  AsyncWebServer(int) {}
   void on(const char* path, int method, ArRequestHandlerFunction fn) {
-    map()[std::string(path) + "#" + std::to_string(method)] = fn;
+    add(std::string(path) + "#" + std::to_string(method), fn);
   }
-  void onNotFound(ArRequestHandlerFunction fn) { map()["404"] = fn; }
-  void begin() { if (id_ == 1) g_statusServerRunning = true; }
-  void end() { if (id_ == 1) g_statusServerRunning = false; }
+  void onNotFound(ArRequestHandlerFunction fn) { add("404", fn); }
+
+  // Mint a valodi: nincs visszateresi ertek, a sikertelenseg csak a state()-bol latszik.
+  void begin() {
+    if (g_listening == this) return;
+    if (g_serverBeginFails > 0) { g_serverBeginFails--; simLog("server.begin_FAIL"); return; }
+    if (g_listening != nullptr
+        || (g_lastServedAt != 0 && g_millis - g_lastServedAt < TCP_TIME_WAIT_MS)) {
+      simLog("server.begin_ERR_USE");
+      return;
+    }
+    g_listening = this;
+    g_handlers = handlers_;
+  }
+  void end() {
+    if (g_listening != this) return;
+    g_listening = nullptr;
+    g_handlers.clear();
+  }
+  tcp_state state() const { return g_listening == this ? LISTEN : CLOSED; }
 private:
-  int id_;
-  std::map<std::string, ArRequestHandlerFunction>& map() { return id_ == 1 ? g_statusHandlers : g_handlers; }
+  std::map<std::string, ArRequestHandlerFunction> handlers_;
+  void add(const std::string& kulcs, ArRequestHandlerFunction fn) {
+    handlers_[kulcs] = fn;
+    if (g_listening == this) g_handlers[kulcs] = fn;
+  }
 };

@@ -161,6 +161,7 @@ class String {
 public:
   String() {}
   String(const char* s) : s_(s ? s : "") {}
+  String(const char* s, size_t n) : s_(s, n) {}
   String(int v) { char b[24]; snprintf(b, sizeof(b), "%d", v); s_ = b; }
   String(unsigned v) { char b[24]; snprintf(b, sizeof(b), "%u", v); s_ = b; }
   const char* c_str() const { return s_.c_str(); }

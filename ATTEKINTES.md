@@ -21,7 +21,7 @@ segít, egyre ritkábban próbálja újra.
 2. A fix alapjelszó **`Bazsi-Setup-32`**. USB és soros monitor nélkül is
    csatlakozhatsz. A nyilvános alapérték [fordítás előtt módosítható](README.md#beállítás-usb-és-soros-monitor-nélkül).
 3. Csatlakozz, nyisd meg a `192.168.4.1` címet, add meg a Wi-Fi nevét és
-   jelszavát (statikus IP-hez az IP-t és a gateway-t is).
+   jelszavát (8–63 karakter; statikus IP-hez az IP-t és a gateway-t is).
 
 ## Normál működés
 
@@ -65,10 +65,11 @@ routernél. Ha a router DNS-e 10 percig hallgat, miközben egy külső DNS
   ha az sem segít, **router reset** (22:00–05:00 között legalább 10 perc
   kiesés után). Utána egyre ritkábban: 30 perc → 1 óra →
   2 óra → 4 óránként. Közben percenként próbálkozik, alvás nincs.
-- 48 óra Wi-Fi nélkül → beállító mód. A resetek ugyanazon a lépcsőn lépnek, mint
-  az internetnél; az ESP-újraindítás csak 30 perc stabil kapcsolat után jöhet újra.
-- Áramszünet után 10 perc türelmi idő (a router lassabban bootol), az
-  ESP-újraindítás ott kimarad.
+- 48 óra egyfolytában Wi-Fi nélkül → beállító mód. A resetek ugyanazon a lépcsőn
+  lépnek, mint az internetnél; az ESP-újraindítás csak 30 perc megszakítás nélküli
+  kapcsolat után jöhet újra.
+- Áramszünet vagy feszültségesés után 10 perc türelmi idő (a router lassabban
+  bootol), az ESP-újraindítás ott kimarad.
 
 ## Napló
 
