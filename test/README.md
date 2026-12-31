@@ -90,7 +90,7 @@ Egyetlen forgatókönyv futtatása név-előtag alapján (a bináris a `make` ut
 
 ## Lefedett esetek
 
-**413 forgatókönyv. Az ellenőrzések számát a tesztfutás végén, a sorlefedettséget a `make covgate` kimenetében találod.**
+**422 forgatókönyv. Az ellenőrzések számát a tesztfutás végén, a sorlefedettséget a `make covgate` kimenetében találod.**
 
 ### A watchdog-etetés globális invariánsa
 
@@ -140,6 +140,11 @@ A kiesés alatti saját hálózat 14 mutánsa (az űrlap előkitöltése, a kapc
 `wifiFailed()`-ben és a `setup()`-ban, a leállítás, az AP+STA mód megtartása az
 újracsatlakozáskor, a címszűrés AP-ága és annak jelzőfeltétele, a beállító mód
 átvétele, a jelző be- és kikapcsolása) mind elbukik.
+
+A közös webszerver, a feszültségesés utáni tiszta lap, a megszakítás nélküli
+48 óra és 30 perc, valamint a jelszó- és NUL-ellenőrzés 23 mutánsa is mind
+elbukik; egyet (az újraindulással átvitt kiesés-hossz nullázásának elhagyását)
+csak a `WFL14` kibővítése után.
 
 Mutációval igazolva: a `startRouterReset()` pulzus-ciklusából kivett
 `feedWatchdog()` **57** forgatókönyvet buktat meg.
@@ -215,7 +220,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `FS1`–`FS10` | LittleFS hibák: csatolás, írásvédettség, megtelt tár, **néma írási hiba**, csonka olvasás, törlés tartalék útvonala |
 | `FT1`–`FT8` | Végzetes hiba: betölthetetlen konfig vs. „nincs még konfig", LED-villogás, gombok |
 | `WF1`–`WF6` | Csatlakozási hiba: hidegindulásnál 10 perc türelem + 3 próba, majd router reset (12 perc); működés közben 3 próba, majd ESP-újraindítás |
-| `WFL1`–`WFL13` | **A Wi-Fi-lépcső**: az újraindítás után visszajövő Wi-Fi → nincs router reset, nincs 10 perces türelmi idő; ha nem jön vissza → router reset 5,3 perc után; tartós hiány → 30 perc / 1 / 2 / 4 óra lépcső, 48 óra után AP, alvás nélkül; várakozás közben percenként 1 próba, a visszajövő Wi-Fi-t azonnal észreveszi; instabil Wi-Fi → a második kiesésre router reset; rossz jelszó → AP; áramszünet törli a lépcsőt; a valódi heap-újraindulás percre pontosan átviszi; a kiesés nullázza a stabil kapcsolat óráját; a wifireset, a mentés utáni újraindulás és az alvás törli; ha a reset után sem jön vissza a Wi-Fi, az ESP-újraindulás után a lépcső folytatódik (a második reset 30 perc után, nem ~15 perc után), és ha ott a Wi-Fi visszajön, de az internet nem, az internet-ág sem resetel idő előtt; a lépcső foka csak a kiesés alatti reseteket számolja (egy korábbi DNS-reset nem) |
+| `WFL1`–`WFL17` | **A Wi-Fi-lépcső**: az újraindítás után visszajövő Wi-Fi → nincs router reset, nincs 10 perces türelmi idő; ha nem jön vissza → router reset 5,3 perc után; tartós hiány → 30 perc / 1 / 2 / 4 óra lépcső, 48 óra után AP, alvás nélkül; várakozás közben percenként 1 próba, a visszajövő Wi-Fi-t azonnal észreveszi; instabil Wi-Fi → a második kiesésre router reset; rossz jelszó → AP; áramszünet törli a lépcsőt; a valódi heap-újraindulás percre pontosan átviszi; a kiesés nullázza a stabil kapcsolat óráját; a wifireset, a mentés utáni újraindulás és az alvás törli; ha a reset után sem jön vissza a Wi-Fi, az ESP-újraindulás után a lépcső folytatódik (a második reset 30 perc után, nem ~15 perc után), és ha ott a Wi-Fi visszajön, de az internet nem, az internet-ág sem resetel idő előtt; a lépcső foka csak a kiesés alatti reseteket számolja (egy korábbi DNS-reset nem); 60 órányi ingadozó Wi-Fi mellett sem megy AP módba, mert a 48 óra megszakítás nélküli kiesést jelent (az újraindulással átvitt hossz is lezárul a visszatéréskor); a 30 perces stabil órát egy közbeni kiesés és a router reset is elölről indítja; a relé kapcsolásakor beeső táp (`BROWNOUT`, `PWR_GLITCH`) után tiszta lappal indul: egyetlen router reset, nem reset-kör |
 | `WD1`–`WD13` | Ismétlődő watchdog újraindulás; a leghosszabb etetés nélküli szakasz minden üzemmódban, a **halott DNS** legrosszabb esetét is beleértve |
 | `WDT14`–`WDT15` | **Az „1 óra hibátlan működés” mihez képest mér**: a mostani indulás kezdetéhez, nem abszolút `millis()` értékhez – nagy kezdő `millis()` mellett és a **körbefordulás** átlépésekor is (mindkét mérés elbukik, ha valaki visszanézi abszolút alakra) |
 | `HP1`–`HP9` | **Heap felügyelet**: az állapotsor félóránként megy ki (nem körönként), a figyelmeztetés csak a küszöb átlépésekor; egyetlen mélypont **nem** indít újra, tartós kritikus szint igen; a router reset számláló **túléli** az újraindulást és pontosan egyszer használódik fel; AP módban, relé-impulzus és fájlírás közben nincs újraindulás; három sikertelen kör után `MODE_FATAL`, nem boot loop; és egy valódi lassú szivárgás végponttól végpontig |
@@ -223,10 +228,10 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `NV1`–`NV11` | **A napló mentése a fájlrendszerre**: kimegy a három fontos pillanatban (és a relé kapcsolása **előtt**); az írás sikerességét visszaolvasás ellenőrzi, a néma írási hibát is elkapva; a mentés atomikusan szerzi meg a zárat és fel is oldja, foglalt zárnál kimarad; mentés közben nincs gombos újraindulás és másik írás; a lap a **frissebbet** tölti be (élő RTC → RTC, áramszünet után → fájl); hiányzó, üres, csonka, rossz magic-ű és hazudós fejlécű fájl **egyike sem okoz gondot**, mindkettő üresnél nincs napló a lapon; NTP időbélyeg; a félúton bukó betöltés nem hagy kevert puffert; **minden alvás** menti a naplót (nem csak az időzített), és csatolatlan fájlrendszernél magától kimarad; végül az **óraszinkron minden kapcsolati úton elindul** – a korai kilépéseken is, ahol az `initWiFi()` nem fut le; és **sikertelen NTP mellett** a teljes eszkaláció végigfut, a `/log` a darabszám-alapú szabályra esik vissza, `-` áll az Idő oszlopban, és sehol nincs hamis 1970-es dátum |
 | `NV12`–`NV16` | **A naplómentés hibaútjai**: megtelt fájlrendszer (rövid írás), a **flash kímélése** (változás nélkül nem írunk újra), a „mentve: …" időbélyeg, és az olvashatatlan fájlrendszer három ága – írás után lehetetlen visszaolvasás, megnyithatatlan naplófájl a lapon, félbeszakadó fejléc-átugrás |
 | `NV15`, `AP5`–`AP7`, `WF11` | **A lefedettség-mérésből előkerült vakfoltok**: mind a **10 indulási ok** emberi neve a `/log` oldalon (plusz a nem nevesített `ESP_RST_USB`); **aposztróf** és társai az SSID-ben (a HTML-escape ezen ága sosem futott le); mentés csatolatlan fájlrendszerrel → tiszta 500; a „router reset után sem jött vissza a WiFi" hibaág; a jelszó szélső szóközeinek megőrzése és a többi mező körbevágása |
-| `LOG7`–`LOG9` | **A naplózás változásainak utóhatásai**: a megnőtt `/log` oldal (Idő oszlop, Forrás sor, két új eseménykód) a legrosszabb esetben – tele körpuffer, valós időbélyegekkel – is **4546 bájt**, tehát belefér a stream 6144 bájtos kezdő pufferébe; egy soros porton keresztüli firmware frissítés után a **régi elrendezésű** RTC napló érvénytelen (a magic egyben verziójelző); és a `wifireset` a naplófájlt szándékosan **nem** törli |
+| `LOG7`–`LOG9` | **A naplózás változásainak utóhatásai**: a `/log` oldal a legrosszabb esetben – 128 sor a fájlból és 32 az RTC-ből, valós időbélyegekkel – **20 269 bájt**, tehát belefér a sorok számából becsült 22 600 bájtos kezdő pufferbe; egy soros porton keresztüli firmware frissítés után a **régi elrendezésű** RTC napló érvénytelen (a magic egyben verziójelző); és a `wifireset` a naplófájlt szándékosan **nem** törli |
 | `CC1`–`CC3` | **Két task, egy memória**: a portál futása alatt a `loop` egyetlen `WiFi.begin()`-t sem ad ki (tehát a konfigurációs puffereket nem olvassa), miközben mentések érkeznek; ugyanez a `MODE_FATAL` ágon, ahol a webszerver **még fut**; és két mentés között a négy puffer mindig **együtt** vált át |
 | `E1`–`E6` | Végponttól végpontig: egészséges ciklus, router reset, AP mód, gombok, visszatérő WiFi |
-| `P1`–`P20` | Beállító portál mentése: **két fázisú commit** (hibás mezőnél semmi sem íródik), validáció, írási hiba, jelszó-szivárgás, határidő, IP+gateway páros, whitespace (az IP/gateway vágását is beleértve), mentés közbeni gombnyomás, halasztott újraindítás, **503 zárolt konfignál** |
+| `P1`–`P22` | Beállító portál mentése: **két fázisú commit** (hibás mezőnél semmi sem íródik), validáció, írási hiba, jelszó-szivárgás, határidő, IP+gateway páros, whitespace (az IP/gateway vágását is beleértve), mentés közbeni gombnyomás, halasztott újraindítás, **503 zárolt konfignál**; az 1–7 karakteres jelszó és a NUL karaktert (`%00`) tartalmazó mező hibaüzenetet kap, nem csonkolva mentődik |
 | `CPU1`–`CPU2` | A loop() nem pörgeti a CPU-t a várakozó állapotokban |
 | `X1`–`X14`, `X2b` | Határesetek: gomb a relé pulzus közben, nyílt hálózat (üres jelszó + jelölő; az üres jelszómező a mentett jelszót megtartja; jelölő + jelszó → 500), SSID/jelszó határértékek, wifireset törlési sorrend és **sikertelen törlés → végzetes hiba**, query-paraméter, 1 napnál hosszabb uptime |
 | `PO1`–`PO3` | Áramszünet: mekkora router-indulási késést tolerál |
@@ -243,7 +248,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `CP1`–`CP11` | **A mentés utáni első indulás**: nincs türelmi idő (szoftveres újraindulás után sem); rossz jelszó (a core hitelesítési hibája, vagy a nyers bontási ok: 15, 204, 202) → a mentett adatok és a jelző törlődnek, `AP MODE` 5, újraindulás AP módba; elérhetetlen hálózat (pl. 201) → `AP MODE` 6, a beállítások és a jelző megmaradnak (2,0 perc); az AP 5 perc után időzítő nélkül alszik, gombos ébredéskor a próba türelmi idő nélkül ismétlődik; sikeres csatlakozás → a jelző törlődik, egy későbbi kiesés a megszokott lépcső; áramszünet után a flash-jelző megmarad, 10 perc türelem, majd AP 6 vagy csatlakozás; jelző nélkül normál indulás; a wifireset a jelzőt is törli; normál üzemben a 15-ös ok nem töröl (Wi-Fi-lépcső) |
 | `OA1`–`OA7` | **Kiesés alatti saját hálózat**: a kapcsoló az űrlapon (alapból ki; rejtett 0 + jelölőnégyzet; hibás érték → 500, nem ír; a mező nélküli POST nem változtat); induláskor „1” = be, „0”/hiány = ki, olvashatatlan fájl → ki (nem végzetes); kikapcsolva nincs AP; bekapcsolva az ESP-újraindítás után AP+STA (3,3 perc), az állapotoldal a 192.168.4.x-ről elérhető, máshonnan 403, az újracsatlakozási próbák nem kapcsolják ki, a router reset ugyanúgy 5,3 percnél jön, a Wi-Fi visszatérésekor leáll; a beállító AP mód átveszi a rádiót; hidegindulásnál a türelmi idő után indul; ha a saját hálózat nem indul el, nincs jelző, STA módban marad, és a következő próba újra megkísérli |
 | `AP9` | A leghosszabb mentési hibaüzenet (az IP és a gateway nem illik össze, 256 bájt) is csonkítatlanul érkezik – a korábbi 208 bájtos puffer levágta volna a végét |
-| `ST1`–`ST7` | **Az állapotoldal**: normál üzemben fut, a helyi hálózatról 200 (számlálók, események, se SSID, se jelszó, se űrlap, se POST); más alhálózatról és Wi-Fi nélkül 403; kiesés közben a hiba és a resetszám látszik; AP módban leáll, ismeretlen út 404; csak az utolsó 20 esemény, ~2,5 kB; Wi-Fi-kiesés közben elérhetetlen (403), utána „rendben (nemrég kiesett)”, 30 perc stabil kapcsolat után „rendben”; a saját hálózatról kiesés közben „nincs kapcsolat, N perce”; DNS-reset után, kiesés nélkül az Internet sor 0 resetet mutat |
+| `ST1`–`ST9` | **Az állapotoldal**: normál üzemben fut, a helyi hálózatról 200 (számlálók, események, se SSID, se jelszó, se űrlap, se POST); más alhálózatról és Wi-Fi nélkül 403; kiesés közben a hiba és a resetszám látszik; AP módban a helyére a beállító űrlap lép, ismeretlen út 404; normál üzemben nincs mentés, `/log` és `/ping`; csak az utolsó 20 esemény, ~2,5 kB; Wi-Fi-kiesés közben elérhetetlen (403), utána „rendben (nemrég kiesett)”, 30 perc stabil kapcsolat után „rendben”; a saját hálózatról kiesés közben „nincs kapcsolat, N perce”; DNS-reset után, kiesés nélkül az Internet sor 0 resetet mutat; a kiesés alatti saját hálózaton nézett állapotoldal után is elindul a beállító portál (a lezárt kapcsolatok 2 perces `TIME_WAIT`-je alatt is) |
 | `QH1`–`QH8` | **Éjszakai csendes időszak**: a 22:00 és 05:00 határ téli és nyári időben, a setup() a magyar időzónát állítja be, érvényes idő nélkül nappali szabály; éjjel router hiba → reset 10 perc után; 8 perces router-kiesés → éjjel nincs reset, nappal van; 05:00 után újra 2 perc; a szolgáltatói kiesés éjjel is 15 perc; éjjel a Wi-Fi miatti router reset legalább 10 perc kiesés után (az ESP-újraindítás előtte); a várakozás alatt visszajövő Wi-Fi → nincs reset; hidegindulásnál (érvényes idővel) a Wi-Fi miatti reset is vár |
 | `DN1`–`DN12` | **A router DNS-ének ellenőrzése**: a router DNS-e hallgat, a ping és az `1.1.1.1` DNS megy → reset legkésőbb ~16 perc; a külső DNS is hallgat → nincs reset; 9 perces zavar → nincs reset; a 11-22-i nap DNS-zavarral → 0 reset; tartós hiba → saját lépcső (a ping nem nullázza); ha a DNS nem a router → kimarad; a válasz ellenőrzése (azonosító, forrás, SERVFAIL, NXDOMAIN, csonka, hallgatás: pontosan 2 × 3 mp); a kérdés formátuma az lwIP szerint; gyógyulás után elölről; statikus IP; 5 percenként egy kérdés; ping nélkül szünetel |
 | `HC1`–`HC2` | A **HTTP hibakód** naplózható alakja (1000 + \|kód\|) és az első bukáskor a naplóba kerül |
@@ -251,7 +256,7 @@ helyes eszköz – egy rossz globális küszöb csak zajt adna.
 | `WL1`–`WL2` | Wi-Fi-vesztés **rossz jelszóval** → AP mód, router reset nélkül; jelszóhiba nélkül marad a reset |
 | `SP1`–`SP3` | **Statikus IP pár**: azonos /24, nem .0/.255, nem azonos; régi rossz konfig → DHCP; a portál nem menti |
 | `PW1` | A jelszó vezető/záró szóköze megmarad, a CR/LF nem |
-| `APP1`–`APP6` | Fix jelszó mindkét AP-hoz, régi fájl figyelmen kívül hagyása, egyedi hálózatnév, újrapróbálkozás, újraindítás, Wi-Fi-reset és írásvédett tárhely |
+| `APP1`–`APP7` | Fix jelszó mindkét AP-hoz, régi fájl figyelmen kívül hagyása, egyedi hálózatnév, újrapróbálkozás (az AP és a webszerver indítási hibájánál is), újraindítás, Wi-Fi-reset és írásvédett tárhely |
 | `GW4` | Statikus IP és tiltott gateway-ping mellett a működő internet megakadályozza a téves AP módot |
 | `CARRY255` | A 255-ös telített számláló is megmarad újraindításkor |
 | `SERL` | A soros `/log` parancs is működik |
@@ -302,7 +307,7 @@ hogy MI TÖRTÉNJEN, hanem hogy mi **nem történhet soha**:
 |---|---|
 | P1 | a relé sosem marad behúzva a pulzusnál tovább (a router áram nélkül) |
 | P2 | az `endpointIndex` sosem lép ki a `TEST_ENDPOINTS[]` táblából |
-| P3 | a Wi-Fi-lépcső nem éli túl a 48 órás határt (addigra AP mód) |
+| P3 | a Wi-Fi-lépcső nem él túl 48 óra megszakítás nélküli kiesést (addigra AP mód) |
 | P4 | az eseménynaplóban csak érvényes eseménykód áll |
 | P5 | a nyílt szövegű jelszó soha nincs egyetlen fájlban sem |
 | P6 | a nyílt szövegű jelszó soha nem kerül a soros kimenetre |
@@ -451,7 +456,7 @@ száma valaha megváltozik, a sketch továbbra is lefordul, minden teszt zöld m
 (a teszt is a saját konstansát használja), és az eszköz **egy másik lábat**
 kapcsolgatna.
 
-Az összevetés 81 állítást ellenőriz, köztük a `WiFi.mode()` és az `FS::rename()` visszatérési típusát.
+Az összevetés 89 állítást ellenőriz, köztük a `WiFi.mode()` és az `FS::rename()` visszatérési típusát.
 
 | | |
 |---|---|
@@ -471,6 +476,7 @@ Az összevetés 81 állítást ellenőriz, köztük a `WiFi.mode()` és az `FS::
 | `esp_random()` | szignatúra, és a dokumentált feltétel: bekapcsolt Wi-Fi mellett valódi véletlen |
 | `NetworkUDP` | `begin(uint16_t)`, `beginPacket(IPAddress, uint16_t)`, `endPacket()`, `parsePacket()`, `clear()`, `remoteIP()`, `remotePort()`; és a **viselkedés**: a `parsePacket()` nem blokkol (`MSG_DONTWAIT`), beolvasatlan csomag mellett 0-t ad, a `clear()` eldobja a maradékot (a 4.0.0-ban a `flush()` elavult) |
 | DNS-cím | `WiFi.dnsIP(uint8_t dns_no = 0)`, netif nélkül 0.0.0.0; `IPAddress::operator==` / `!=` |
+| **viselkedés** | AsyncTCP és lwIP: a webszerver `begin()`-je nem jelzi vissza a hibát, a `state()` a figyelő kapcsolat állapota (`LISTEN` = 1), már figyelő szervernél a `begin()` hatástalan, nincs `SO_REUSEADDR`, a `TIME_WAIT` 2 × `CONFIG_LWIP_TCP_MSL` = 120 mp – a 80-as port modellje (`ST9`, `APP7`) ezen áll |
 
 A **viselkedési** állítások azért vannak benne, mert a program döntései és a
 dokumentáció indoklása ezekre épül. Ha azok elmozdulnak, a rájuk épülő

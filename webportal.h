@@ -7,14 +7,13 @@
 // Tétlenség után az AP mód elalszik; minden kérés kitolja.
 constexpr uint32_t AP_TIMEOUT_MS = 5 * 60 * 1000;
 
+// A beállító AP és a portál indítása. Hamis, ha az AP vagy a webszerver nem indult el: a hívó később újrapróbálja.
 bool startWebPortal();
 
 void stopWebPortal();
 
-// Normál üzemben csak olvasható állapotoldal (GET /), kizárólag a saját alhálózatról.
+// Normál üzemben csak olvasható állapotoldal (GET /), kizárólag a saját alhálózatról. A portál indulásáig fut.
 void startStatusPage();
-
-void stopStatusPage();
 
 // Wi-Fi-kiesés alatt (ha a kapcsoló be van kapcsolva) saját hálózat az állapotoldallal; mindkettő idempotens.
 void startOutageAp();

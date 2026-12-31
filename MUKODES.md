@@ -100,7 +100,7 @@ Teszttel kimérve (`PO1`–`PO3`):
 | 11 perc | Az első 3 próba elkapja |
 | 20 perc | A router reset utáni várakozás elkapja |
 | ennél tovább | a Wi-Fi-lépcső: router reset 30 perc / 1 óra / 2 óra / 4 óra szünettel, közben percenként próba |
-| **48 óránál tovább** | Feladja: AP mód, majd 5 perc után alvás |
+| **48 óránál tovább** (megszakítás nélkül) | Feladja: AP mód, majd 5 perc után alvás |
 
 **A hosszú várakozások percenkénti próbája** (`onlineProbe()`) két lépésből
 áll, ebben a sorrendben:
@@ -136,10 +136,19 @@ Két dolog véd ez ellen:
 | a router 3 perc alatt feláll | az ESP 3 perc 21 mp-kor kezd tesztelni, a reléhez **hozzá sem nyúl** (`PWR1`) |
 | a router egyáltalán nem áll fel | az első router-újraindítás **12 perckor** (`PWR2`) |
 
-Ami az áramszünettel **elvész**: a diagnosztikai napló és minden RTC-számláló
-(a watchdog-számláló tiszta lappal indul). Ez szándékos – az áramtalanítás
-emberi beavatkozás, tehát tiszta lap. Ami **megmarad**: a LittleFS-en tárolt
-Wi-Fi konfiguráció.
+Ami az áramszünettel **elvész**: az RTC memória, vagyis a naplónak a legutóbbi
+fájlmentés óta keletkezett része és minden számláló (a watchdog-számláló és a
+Wi-Fi-lépcső tiszta lappal indul). Ami **megmarad**: a LittleFS-en tárolt Wi-Fi
+konfiguráció és a napló fájlba mentett része (15. fejezet).
+
+**A rövid feszültségesés ugyanígy számít** (`powerLossReset()`: bekapcsolás,
+külső reset, `ESP_RST_BROWNOUT`, `ESP_RST_PWR_GLITCH`). Ilyenkor az RTC memória
+tartalma megmaradhat, de a router is újraindulhatott, ezért a számlálók itt is
+nullázódnak, és jár a 10 perces türelmi idő. Enélkül egy gyenge táp, ami a relé
+kapcsolásakor beesik, körbe-körbe újraindította volna a routert: a megmaradt
+jelző szerint az ESP-újraindítás már megvolt, tehát minden indulás után rögtön
+újabb router reset jött (mérve a javítás előtt: 61 perc alatt 15; most egy reset
+után helyreáll, `WFL16`, `WFL17`).
 
 > A relé a bekapcsolás és a program indulása közti ablakban is `LOW` marad, mert
 > a **22 kΩ lehúzó ellenállás** tartja – szoftver ilyenkor még nem fut. Enélkül
@@ -315,7 +324,7 @@ a státusz LED marad **be**). Utána:
 | 0 → 1 | 3 újracsatlakozási próba (köztük 30 mp) sem segít | **az ESP újraindítja magát**, a router érintetlen; utána nincs 10 perces türelmi idő |
 | 1 → 2 | az újraindulás után ismét 3 próba sem segít | **router reset** (`NET DIAG` 1), legfeljebb 10 perc várakozás a bootra, utána 3 próba; 22:00–05:00 között csak legalább 10 perc kiesés után |
 | 2 → 3 … | még mindig nincs Wi-Fi | **30 perc**, majd **1 óra**, **2 óra**, onnan **4 óránként** újabb router reset |
-| – | **48 órája** nincs Wi-Fi (`WIFI_GIVEUP_MIN`) | **AP beállító mód** (`AP MODE` 3) |
+| – | **48 órája** egyfolytában nincs Wi-Fi (`WIFI_GIVEUP_MIN`) | **AP beállító mód** (`AP MODE` 3) |
 
 - **Hitelesítési hiba** (`WL_CONNECT_FAILED`, a router elutasította) bármelyik
   fokon: azonnal AP mód, újraindítás és reset nélkül. WPA2-nél a rossz jelszó
@@ -335,15 +344,20 @@ a státusz LED marad **be**). Utána:
   csak olvasható állapotoldal a `192.168.4.1` címen érhető el. A Wi-Fi
   visszatérésekor leáll. A lépcsőn nem változtat (mérve: az AP 3,3 perccel a
   kiesés után jön fel, a router reset ugyanúgy 5,3 percnél; `OA4`).
-- **Nullázás**: ha a Wi-Fi **30 percig** folyamatosan megvan (`WIFI_STABLE_MS`).
+- **Nullázás**: ha a Wi-Fi **30 percig** folyamatosan megvan (`WIFI_STABLE_MS`);
+  egy közbeni kiesés vagy router reset az órát elölről indítja (`WFL15`).
   Így egy instabil routernél a második kiesés már router resetet kap, nem újabb
   ESP-újraindítást (`WFL5`).
+- **A 48 óra megszakítás nélküli kiesés.** Amint a Wi-Fi visszajön, akár csak
+  egy percre, a kiesés hossza nulláról indul. Egy ingadozó, de használható
+  hálózat ezért nem viszi az eszközt AP módba (`WFL14`; korábban 48 óra
+  elteltével akkor is odavitte, ha a leghosszabb kiesés 10 perc volt).
 
 **Egy közös lépcső.** A Wi-Fi miatti router resetek ugyanazon a lépcsőn
 lépnek, mint az internet-ág resetjei (`ResetLadder`, `ladderWaitMs()`; a DNS-ág
 is ezt a szerkezetet használja, saját példánnyal). A Wi-Fi-ágnak csak két saját
 adata van: megvolt-e már az ESP-újraindítás (`rtcWifiRestarted`), és mióta tart
-a kiesés (`rtcWifiOutageMin`, a 48 órás határhoz). A „fok” ezekből számolódik
+a mostani kiesés (`rtcWifiOutageMin`, a 48 órás határhoz). A „fok” ezekből számolódik
 (`wifiLadderLevel()`: 0 = nincs kiesés, 1 = ESP-újraindítás, 2+ = utána N-1
 router reset; csak a kiesés kezdete óta jött resetek számítanak – egy korábbi
 DNS-reset nem, `rtcWifiBaseResets`, `WFL13`). Következmény: egy sikeres internet-ellenőrzés a Wi-Fi miatti
@@ -354,9 +368,9 @@ viszont csak 30 perc stabil kapcsolat után törlődik.
 (`RTC_NOINIT`, ellenőrző értékkel), az internet-lépcsőt pedig a szándékos
 újraindulás előtti mentés viszi át (12. fejezet). Ez a saját és a heap miatti
 újraindulást túléli; watchdog-újraindulás után a jelző megmarad, a lépcső
-elölről indul. **Törli** az
-áramszünet, a reset és a wifireset gomb, a mentés utáni újraindulás és minden
-alvás – ezek emberi beavatkozások, tehát tiszta lap.
+elölről indul. **Törli** az áramszünet és a feszültségesés (`WFL16`, `WFL17`),
+a reset és a wifireset gomb, a mentés utáni újraindulás és minden alvás: ezek
+után tiszta lap kell.
 
 | Mérve | Eredmény | Teszt |
 |---|---|---|
@@ -383,16 +397,16 @@ hálózat mindkét esetben ugyanúgy eltűnik.
 |---|---|
 | Portál címe | `http://192.168.4.1/` |
 | AP-jelszó | `Bazsi-Setup-32`, [saját fix érték beállítása](README.md#beállítás-usb-és-soros-monitor-nélkül) |
-| Sikertelen beállító AP-indítás | újrapróbálkozás 10 másodpercenként, az öt perc a sikeres indítástól számít |
+| Sikertelen indítás (a beállító AP vagy a webszerver) | újrapróbálkozás 10 másodpercenként, az öt perc a sikeres indítástól számít (`APP5`, `APP7`) |
 | Jelzés: **Wi-Fi LED villog 1 Hz**, státusz LED végig **be** | azonnal |
 | Az űrlap előkitöltése | SSID, IP, gateway a mentett értékkel (HTML-escape-elve), a kiesés-AP kapcsoló a mentett állással; **a jelszó soha** |
 | Kiesés-AP kapcsoló | jelölőnégyzet: „Wi-Fi-kiesés alatt saját hálózat az állapotoldallal”, **alapból ki**; `/outageap.txt` (`"1"`/`"0"`), a wifireset gomb nem törli; csak `0` vagy `1` fogadható el (`OA1`); olvashatatlan fájlnál egyszerűen ki, nem végzetes hiba (`OA2`) |
 | A beállító űrlap forrása | a programba fordítva (`FORM_HEAD` / `FORM_TAIL` + `sendConfigForm()`), nincs feltöltendő `data/` mappa – a portál a LittleFS-ről semmit nem szolgál ki |
-| Kinézet | mindhárom oldal (űrlap, `/log`, állapotoldal) ugyanazt a beépített, ~1 kB-os stílust használja (`PAGE_HEAD_LIT`, flashben): kártyák, címkézett mezők, a táblázatok a kártyán belül görgetnek, világos/sötét mód a rendszer szerint; nincs külön kérés, nincs külső betűtípus, és az oldal JavaScript nélkül is működik. A válasz-stream kezdő puffere a legrosszabb esethez méretezett (űrlap 3072 B a mért 2989-hez, állapotoldal 4608 B a mért 4323-hoz), így kérés közben nincs újrafoglalás (`AP8`) |
+| Kinézet | mindhárom oldal (űrlap, `/log`, állapotoldal) ugyanazt a beépített, ~1 kB-os stílust használja (`PAGE_HEAD_LIT`, flashben): kártyák, címkézett mezők, a táblázatok a kártyán belül görgetnek, világos/sötét mód a rendszer szerint; nincs külön kérés, nincs külső betűtípus, és az oldal JavaScript nélkül is működik. A válasz-stream kezdő puffere a legrosszabb esethez méretezett (űrlap 3072 B a mért 2995-höz, állapotoldal 4608 B a mért 4323-hoz), így kérés közben nincs újrafoglalás (`AP8`) |
 | Tétlenség után deep sleep | **5 perc** (`AP_TIMEOUT_MS`) az utolsó kéréstől |
 | A nyitva lévő lap keep-alive-ja | **60 mp**-enként `GET /ping` (1 bájt válasz) |
 | Elfogadott IP / gateway | **csak IPv4**, nem `0.0.0.0`, és csak együtt |
-| SSID / jelszó | a szélső szóközöket az SSID-ből levágjuk, a jelszóban megőrizzük. **Az üres jelszómező a mentett jelszót megtartja**, üres jelszót csak a „Nyílt hálózat” jelölő ment (jelszóval együtt bejelölve: hiba) (`X2`, `X2b`) |
+| SSID / jelszó | SSID 1–32, jelszó **8–63** karakter; rövidebb jelszóval a WPA2/WPA3 csatlakozás eleve lehetetlen, ezért nem menthető (`P21`). A szélső szóközöket az SSID-ből levágjuk, a jelszóban megőrizzük. **Az üres jelszómező a mentett jelszót megtartja**, üres jelszót csak a „Nyílt hálózat” jelölő ment (jelszóval együtt bejelölve: hiba) (`X2`, `X2b`). NUL karaktert (`%00`) egyik mező sem tartalmazhat (`P22`) |
 | Az oldalak nyelve | magyar (ékezet nélkül): űrlap, gomb („Mentes”), mentés utáni és hibaüzenetek, 404 |
 | Az otthoni Wi-Fi-jelszó tárolása | összekeverve (`v1:` + hexa), az eFuse MAC-hez kötve |
 | Az alvásból ébredés | **csak a reset gombbal** – időzített ébresztés nincs |
@@ -681,7 +695,7 @@ reset gomb ébreszti**.
   reset újrainicializálná, azaz épp azt veszítenénk el, amit számolni akarunk.
 - Rendellenesnek számít: `ESP_RST_TASK_WDT`, `ESP_RST_INT_WDT`, `ESP_RST_WDT`,
   `ESP_RST_PANIC`, `ESP_RST_CPU_LOCKUP`.
-- **Áramtalanítás** vagy külső reset nullázza (emberi beavatkozás → tiszta lap).
+- **Áramtalanítás**, feszültségesés vagy külső reset nullázza (tiszta lap, `powerLossReset()`).
 - **1 óra hibátlan működés** szintén nullázza.
 
 Az **interrupt watchdog** (`ESP_INT_WDT`) az Arduino buildben aktív
@@ -1040,6 +1054,7 @@ mindkettő hozzáfér – itt van egy helyen, mi védi őket:
 |---|---|---|---|
 | `apDeadline` | ír (mind a 4 kezelő) | olvas | `volatile`, igazított 32 bites szó – a C3-on egyetlen utasítás |
 | `restartPending`, `restartAt` | ír (POST) | olvas | `volatile` |
+| `portalMode` (űrlap vagy állapotoldal) | olvas (minden kezelő) | ír (a webszerver indításakor) | `volatile`; igazra csak a portál indításának utolsó lépése állítja |
 | `savingConfig` | foglal/elenged (POST) | foglal (gombok, leállás) | **spinlock** (`beginConfigWrite()`) |
 | `rtcEvents`, `rtcEvNext` | ír (`CONFIG SAVED`), olvas (`/log`, állapotoldal) | ír, olvas | **`evLogMux`** kritikus szakasz |
 | `rtcWdtResets`, a lépcsők (`testState`, `dnsState`, `rtcWifiRestarted`), `rtcWifiOutageMin` | **csak olvas** (`/log`, állapotoldal) | ír | igazított szó – a lapon legfeljebb egy pillanattal régi érték áll |
@@ -1055,8 +1070,10 @@ egybe:
 
 Miért áll ez?
 
-- A portált egyedül a `startConfigPortal()` indítja, az pedig `MODE_CONFIG`-ot
-  állít, és a `server.begin()` az **utolsó sora**.
+- A portált egyedül a `startConfigPortal()` indítja, az pedig előbb
+  `MODE_CONFIG`-ot állít. A webszerver közös a normál üzemű állapotoldallal, de
+  az űrlapot, a mentést és a `/log`-ot csak a `portalMode` jelző nyitja meg, és
+  azt a `startWebPortal()` a **legvégén** billenti be; addig a `POST /` 404-et ad.
 - A `loop()` a `MODE_CONFIG` és a `MODE_FATAL` ágának elején **visszatér** –
   egyik ág sem ér el sem `initWiFi()`-ig, sem `onlineProbe()`-ig.
 - **Visszaút nincs:** `MODE_CONFIG`-ból csak újraindulással vagy `MODE_FATAL`-ba
@@ -1256,8 +1273,19 @@ szólunk róla. (Mérve: `NV2`.)
 
 Figyelés közben az eszköz egy **csak olvasható** oldalt szolgál ki a saját
 IP-címén (`http://<az eszköz IP-je>/`; a cím a soros porton, induláskor
-látszik). AP módba váltáskor leáll, mert ott a beállító portál veszi át a 80-as
-portot.
+látszik). A beállító portállal **egyetlen közös webszerveren** osztozik: AP módba
+váltáskor a szerver tovább fut, csak a `portalMode` jelző vált, és onnantól a
+`GET /` a beállító űrlapot adja. Normál üzemben a `POST /`, a `/ping` és a `/log`
+404 (`ST8`).
+
+> **Miért nem két külön szerver?** Régen az állapotoldal leállt, és a portál
+> egy másik szerverrel nyitotta meg ugyanazt a portot. A kiszolgált kapcsolatok
+> viszont 2 percig `TIME_WAIT`-ben maradnak, és addig az lwIP nem engedi újra
+> megnyitni a portot. Ha a kiesés alatti saját hálózaton nyitva volt az
+> állapotoldal (60 mp-enként frissül), AP módba váltáskor a portál webszervere
+> nem indult el: a hálózat látszott, a beállító oldal nem jött be, és a program
+> erről nem szólt. Most ilyen váltás nincs (`ST9`), ha pedig a szerver bármi
+> másért nem indulna el, azt a program kiírja és újrapróbálja (`APP7`).
 
 | Mit mutat | Honnan |
 |---|---|
@@ -1279,7 +1307,7 @@ oldal ott, a `192.168.4.1` címen látszik (`OA4`). Ára: az ESP32-C3 egyetlen
 rádióján a saját hálózat a router csatornáját követi, ezért amíg az ESP a
 routert keresi, a telefon pillanatokra leválhat; ezt csak valódi eszközön lehet
 lemérni. Nincs űrlap, nincs POST, nincs
-fájl-kiszolgálás, és sem az SSID, sem a jelszó nem szerepel rajta (`ST1`–`ST5`).
+fájl-kiszolgálás, és sem az SSID, sem a jelszó nem szerepel rajta (`ST1`–`ST9`).
 A teljes napló és a beállítások továbbra is csak AP módban érhetők el. Aki a
 helyi hálózaton van, látja az eszköz állapotát – ez a tudatos ár.
 
@@ -1325,10 +1353,10 @@ hibaüzenet, nem üres táblázat. (Mérve: `NV6`.)
 > **A verem és a heap.** A `/log` kezelő az `async_tcp` taskon fut, aminek a
 > verme véges: a fájlt ezért **nyolcasával** olvassa (96 bájt puffer), nem
 > egészben (128 bejegyzés 1536 bájt lenne). A válasz-stream kezdő puffere
-> viszont a **tényleges tartalomhoz** méretezett (`~2600 + sorok × 120` bájt),
+> viszont a **tényleges tartalomhoz** méretezett (`~3400 + sorok × 120` bájt),
 > mert a könyvtár `resizeAdd()`-je pontosan a hiányzó bájtokkal növel –
-> soronként újraallokálna. Mérve: a teljes napló (160 sor) **18 070 bájt**, a
-> becsült puffer 21 800. A valódi eszközön a legnagyobb összefüggő tömb
+> soronként újraallokálna. Mérve: a teljes napló (160 sor) **20 269 bájt**, a
+> becsült puffer 22 600. A valódi eszközön a legnagyobb összefüggő tömb
 > **114 676 bájt**, tehát ez annak a 18%-a, és a lapot ember nyitja meg,
 > ritkán. (Mérve: `LOG7`.)
 
@@ -1531,7 +1559,7 @@ bazsi-router-reboot/
 ├── webportal.h/.cpp          # az AP beállító portál és a normál üzemű állapotoldal
 │
 ├── partitions_custom.csv     # Egyedi partíciós tábla: OTA nélkül, 512 KiB LittleFS
-├── test/                     # host tesztkészlet (413 forgatókönyv)
+├── test/                     # host tesztkészlet (422 forgatókönyv)
 │
 ├── README.md                 # belépő: mi ez, és hol mi van
 ├── ATTEKINTES.md             # egyoldalas összefoglaló
@@ -1554,14 +1582,14 @@ Fentről lefelé: minden modul csak a nála lentebb állóktól függ. A `config
 | Modul | Mit birtokol | Mit exportál |
 |---|---|---|
 | **`ap_config.h`** | a fix AP-jelszó és ellenőrzése | `AP_PASSWORD` |
-| **`limits_config.h`** | a konfig mezők méretkorlátai | 3 konstans, se állapot, se függvény |
+| **`limits_config.h`** | a konfig mezők méretkorlátai | 4 konstans, se állapot, se függvény |
 | **`strutil`** | `trimInPlace()` | 1 függvény |
 | **`secret`** | a jelszó elfedése a flashben | `encodeSecret()`, `decodeSecretInPlace()` |
 | **`sync`** | a két task közti osztott állapot | 7 függvény + `evLogMux`, `apDeadline` |
 | **`configstore`** | a négy mentett érték, a kiesés-AP kapcsoló és a mentés utáni próbajelző, a fájljaik, a LittleFS | a négy puffer, `outageApEnabled`, `readConfigValue()`, `readSecretValue()`, `writeConfigValue()`, `clearConfigValue()`, `saveWifiConfig()`, `finishWifiConfig()`, `discardWifiDraft()`, `staticPairValid()`, `initLittleFS()`, `filesystemReady()` |
 | **`eventlog`** | a diagnosztikai napló **és** a valós idő (NTP) | `logEvent()`, `saveEventLog()`, `loadEventLogHeader()`, `loadEventLogRange()`, `printEventLogs()`, `eventName()`, `formatEpoch()`, `ensureNtp()`, `applyTimezone()`, `localHour()` |
 | **`netprobe`** | HTTP végpont-tesztek, ICMP ping, DNS-kérdés | `testInternetHTTP()`, `lastHttpCode()`, `httpCodeLogParam()`, `testInternetPing()`, `buildDnsQuery()`, `dnsResponseOk()`, `testDnsServer()` |
-| **`webportal`** | az AP beállító portál, a fix AP-jelszó, a normál üzemű állapotoldal és a kiesés alatti saját hálózat | `startWebPortal()`, `stopWebPortal()`, `startStatusPage()`, `stopStatusPage()`, `startOutageAp()`, `stopOutageAp()`, `outageApActive()`, `touchApDeadline()` |
+| **`webportal`** | az AP beállító portál, a fix AP-jelszó, a normál üzemű állapotoldal és a kiesés alatti saját hálózat | `startWebPortal()`, `stopWebPortal()`, `startStatusPage()`, `startOutageAp()`, `stopOutageAp()`, `outageApActive()`, `touchApDeadline()` |
 | **`app_hooks.h`** | amit a főmodul ad a moduloknak | `feedWatchdog()`, `resetbutton()`, `wifiresetbutton()`, `waitWithButtons()`, `printUptime()`, `diagCounters()` |
 
 > A `webportal` kapta a legszorosabb határt, mert ez a program
@@ -1573,7 +1601,7 @@ Fentről lefelé: minden modul csak a nála lentebb állóktól függ. A `config
 > az a rossz határhúzás első jele.** Egyszer már meg is történt – a
 > `filesystemReady()` átmenetileg ide került, majd oda, ahová való (`configstore`).
 
-### A főmodul (`bazsi_router_reboot.ino`, ~1880 sor, 72 függvény)
+### A főmodul (`bazsi_router_reboot.ino`, ~1890 sor, 73 függvény)
 
 Ami maradt: a **döntéshozatal**. A modulok mérnek és tárolnak, a főmodul
 eldönti, mi következik.
@@ -1591,7 +1619,7 @@ eldönti, mi következik.
 | Relé | `startRouterReset()` · `reset_device()` · `holdRelayForSleep()` |
 | A két alvás | `enterDeepSleep()` ← `apSleep()`, `fatalSleep()`; külön úton `handleStuckButton()` |
 | Gombok | a két ISR (`onResetButtonEdge()`, `onWifiResetButtonEdge()`) · `armButtonLatches()` · `resetbutton()` · `wifiresetbutton()` · `pressedButtonNow()` · `doWifiReset()` |
-| Watchdog és heap | `initWatchdog()` · `checkWatchdogResets()` · `feedWatchdog()` · `checkHeap()` · `initHeapState()` |
+| Watchdog, heap, indulási ok | `initWatchdog()` · `checkWatchdogResets()` · `feedWatchdog()` · `checkHeap()` · `initHeapState()` · `powerLossReset()` |
 | Soros parancsok | `serialCommands()` · `runSerialCommand()` |
 | Várakozások | `blockingDelay()` · `waitWithButtons()` · `onlineProbe()` · `onlineProbeDue()` |
 | Leállás | `lockConfigBeforeShutdown()` · `restartFromButton()` · `enterFatal()` · `fatalHalt()` |
@@ -1884,8 +1912,8 @@ ezért egy önmagában kimásolt flash-tartalom kevés hozzá.
 | `wifi_maxRetries` | 3 | Wi-Fi újracsatlakozási próbálkozások |
 | `wifiInterval` | 30s | Szünet a próbálkozások között |
 | `WIFI_STABLE_MS` | 30 perc | Ennyi stabil Wi-Fi után nullázódik a Wi-Fi-lépcső |
-| `WIFI_GIVEUP_MIN` | 48 óra | Ennyi Wi-Fi nélküli idő után AP beállító mód |
-| `AP_RETRY_MS` | 10 mp | A beállító AP indításának ismétlése hiba esetén |
+| `WIFI_GIVEUP_MIN` | 48 óra | Ennyi megszakítás nélküli Wi-Fi-kiesés után AP beállító mód |
+| `AP_RETRY_MS` | 10 mp | A beállító AP és a webszerver indításának ismétlése hiba esetén |
 | `AP_TIMEOUT_MS` | 5 perc | A beállító AP elalszik az utolsó kérés után |
 
 ---
@@ -2105,7 +2133,7 @@ flowchart TD
 flowchart TD
     IN([a Wi-Fi-próbák elbuktak]) --> AUTH{"WL_CONNECT_FAILED?<br>(rossz jelszó)"}
     AUTH -->|igen| AP2["lépcső törlése<br>startConfigPortal(), EV_AP_MODE(2)"]
-    AUTH -->|nem| GIVE{"48 órája nincs Wi-Fi?<br>(WIFI_GIVEUP_MIN)"}
+    AUTH -->|nem| GIVE{"48 órája egyfolytában nincs Wi-Fi?<br>(WIFI_GIVEUP_MIN)"}
     GIVE -->|igen| AP3["lépcső törlése<br>startConfigPortal(), EV_AP_MODE(3)"]
     GIVE -->|nem| S0{"volt már ESP-újraindítás?<br>(rtcWifiRestarted)"}
     S0 -->|"nem, és nem hidegindulás"| RST["rtcWifiRestarted = 1, persistBeforeRestart()<br>(a kiesés hossza + az internet-lépcső az RTC-be)<br>EV_WIFI_RESTART, saveEventLog()<br>ESP.restart() – a router érintetlen"]
@@ -2116,8 +2144,8 @@ flowchart TD
 
 Az ESP-újraindítás jelzője **30 perc stabil Wi-Fi után** törlődik
 (`wifiConnectedTick()`), a router-reset lépcső pedig az első sikeres
-internet-ellenőrzéskor nullázódik. Az áramszünet, a gombok, a mentés utáni
-újraindulás és minden alvás törli.
+internet-ellenőrzéskor nullázódik. Az áramszünet, a feszültségesés, a gombok, a
+mentés utáni újraindulás és minden alvás törli.
 
 ---
 
@@ -2126,14 +2154,14 @@ internet-ellenőrzéskor nullázódik. Az áramszünet, a gombok, a mentés utá
 ```mermaid
 flowchart TD
     IN([startConfigPortal]) --> AP["WIFI_AP mód<br>SSID: ESP-ESP32-C3-XXXX (MAC vége)<br>fix jelszó (ap_config.h)<br>végpontok: GET / , /ping, /log és POST /"]
-    AP -->|indítási hiba, 10 mp múlva| AP
+    AP -->|az AP vagy a webszerver nem indult, 10 mp múlva| AP
     AP -->|siker| IDLE["5 perces tétlenségi visszaszámlálás<br>MINDEN kérés (404 is) újraindítja;<br>a nyitott lap 60 s-onként /ping-el"]
     IDLE --> REQ{Kérés típusa}
     REQ -->|"GET /"| FORM["Beépített beállító űrlap (sendConfigForm)<br>SSID/IP/gateway ELŐKITÖLTVE, escape-elve;<br>a jelszó SOHA. A LittleFS-ről semmit<br>nem szolgálunk ki"]
     REQ -->|"GET /log"| LOG["Diagnosztikai napló: reset ok, számlálók,<br>a FÁJL teljes tartalma (max 128), majd az RTC-ből<br>a mentés óta keletkezett rész (max 32)<br>Forrás oszlop: fajl / RTC, kettőzés nincs"]
     REQ -->|"POST /"| FSOK{"fsReady?<br>(csatolva van a LittleFS?)"}
     FSOK -->|nem| E500F["500: LittleFS nem elerheto<br>(partíciós séma hiba)"]
-    FSOK -->|igen| VAL{"1. FÁZIS - validálás:<br>jelszó változatlan, más mezők széle vágva<br>SSID 1-32, jelszó max 63,<br>IP és gateway: IPv4, nem 0.0.0.0<br>statikus IP CSAK párban"}
+    FSOK -->|igen| VAL{"1. FÁZIS - validálás:<br>jelszó változatlan, más mezők széle vágva<br>SSID 1-32, jelszó 8-63, NUL nélkül,<br>IP és gateway: IPv4, nem 0.0.0.0<br>statikus IP CSAK párban"}
     VAL -->|hiba| E500["500 + konkrét indok<br>SEMMI nem íródik ki, a futó konfig<br>sem változik, NINCS újraindítás"]
     VAL -->|"minden mező érvényes"| LOCK{"Zár megszerzése<br>(beginConfigWrite, atomikus)"}
     LOCK -->|"foglalt (wifireset töröl)"| E503["503: próbáld újra<br>egy pillanat múlva"]
@@ -2201,11 +2229,11 @@ memóriában túléli:
 
 | Változó | Tárolás | Mit él túl? |
 |---|---|---|
-| diagnosztikai napló (`rtcEvMagic`, `rtcEvNext`, `rtcEvents`) | `RTC_NOINIT` | deep sleep, watchdog reset, reset gomb – csak az áramtalanítás törli |
+| diagnosztikai napló (`rtcEvMagic`, `rtcEvNext`, `rtcEvents`) | `RTC_NOINIT` | deep sleep, watchdog reset, reset gomb – csak az áramtalanítás törli (rövid feszültségesést is túlélhet) |
 | `rtcSavedEvNext` (a legutóbbi fájlmentés pozíciója) | `RTC_NOINIT` | ugyanaz |
-| watchdog számláló (`rtcWdtMagic`, `rtcWdtResets`) | `RTC_NOINIT` | ugyanaz |
-| heap-újraindulások és a lépcső-átvitel (`rtcHeapMagic`, `rtcHeapRestarts`, `rtcCarryResetEvents`, `rtcCarryOutageAgoMin`, `rtcCarryResetAgoMin`) | `RTC_NOINIT` | ugyanaz |
-| a Wi-Fi-kiesés (`rtcWifiMagic`, `rtcWifiRestarted`, `rtcWifiOutageMin`) | `RTC_NOINIT` | a saját, a heap miatti és a watchdog-újraindulást – az áramszünet, a gombok és az alvás törlik |
+| watchdog számláló (`rtcWdtMagic`, `rtcWdtResets`) | `RTC_NOINIT` | deep sleep, watchdog reset, reset gomb; az áramszünet és a feszültségesés nullázza |
+| heap-újraindulások és a lépcső-átvitel (`rtcHeapMagic`, `rtcHeapRestarts`, `rtcCarryResetEvents`, `rtcCarryOutageAgoMin`, `rtcCarryResetAgoMin`) | `RTC_NOINIT` | ugyanaz, mint a watchdog számláló |
+| a Wi-Fi-kiesés (`rtcWifiMagic`, `rtcWifiRestarted`, `rtcWifiOutageMin`) | `RTC_NOINIT` | a saját, a heap miatti és a watchdog-újraindulást – az áramszünet, a feszültségesés, a gombok és az alvás törlik |
 
 A **valós idő** (`gettimeofday()`) szintén túléli a deep sleepet – az RTC
 órából jön –, míg a `millis()` minden ébredéskor nulláról indul.
@@ -2214,4 +2242,4 @@ A **valós idő** (`gettimeofday()`) szintén túléli a deep sleepet – az RTC
 
 *Az ábrák a `bazsi_router_reboot.ino` aktuális állapotát dokumentálják.
 Módosításkor a kóddal együtt frissítendők – a viselkedést a `test/` alatti
-413 forgatókönyves tesztkészlet rögzíti.*
+422 forgatókönyves tesztkészlet rögzíti.*

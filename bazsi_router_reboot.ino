@@ -208,7 +208,7 @@ constexpr uint32_t WDT_COUNTER_MAGIC = 0x42415A53UL;
 RTC_NOINIT_ATTR uint32_t rtcWdtMagic;
 RTC_NOINIT_ATTR uint32_t rtcWdtResets;
 
-// A Wi-Fi-kiesés (RTC_NOINIT): volt-e már ESP-újraindítás, és a kiesés hossza; áramszünet, gomb és alvás törli.
+// A Wi-Fi-kiesés (RTC_NOINIT): volt-e már ESP-újraindítás, és a kiesés hossza; áramszünet, feszültségesés, gomb és alvás törli.
 constexpr uint32_t WIFI_LADDER_MAGIC = 0x42415A57UL;
 RTC_NOINIT_ATTR uint32_t rtcWifiMagic;
 RTC_NOINIT_ATTR uint8_t  rtcWifiRestarted;
@@ -322,9 +322,16 @@ DiagCounters diagCounters() {
   return d;
 }
 
-// A heap-átvitel RTC blokkjának inicializálása bekapcsolás után.
+// Tápellátási okú indulás. Rövid feszültségesésnél az RTC tartalma megmaradhat, de a router is újraindulhatott:
+// ugyanaz a tiszta lap és türelmi idő jár, mint áramszünet után.
+bool powerLossReset() {
+  const esp_reset_reason_t ok = esp_reset_reason();
+  return ok == ESP_RST_POWERON || ok == ESP_RST_EXT || ok == ESP_RST_BROWNOUT || ok == ESP_RST_PWR_GLITCH;
+}
+
+// A heap-átvitel RTC blokkjának inicializálása bekapcsolás vagy feszültségesés után.
 void initHeapState() {
-  if (rtcHeapMagic != HEAP_MAGIC) {
+  if (rtcHeapMagic != HEAP_MAGIC || powerLossReset()) {
     rtcHeapMagic = HEAP_MAGIC;
     rtcHeapRestarts = 0;
     rtcCarryResetEvents = CARRY_NONE;
@@ -556,8 +563,7 @@ void checkWatchdogResets() {
       logEvent(EV_FATAL, 3);
       enterFatal("Tul sok watchdog miatti ujrainditas - a program instabil.");
     }
-  } else if (reason == ESP_RST_POWERON || reason == ESP_RST_EXT
-             || reason == ESP_RST_BROWNOUT) {
+  } else if (powerLossReset()) {
     rtcWdtResets = 0;
   }
 }
@@ -1011,9 +1017,9 @@ uint8_t wifiLadderLevel() {
   return (uint8_t)(sajat < 254 ? sajat + 1 : 255);
 }
 
-// Indulás: a mentett állapot csak érvényes magic mellett él; az órák az indulástól számítanak.
+// Indulás: a mentett állapot csak érvényes magic mellett és szoftveres újraindulás után él; az órák az indulástól számítanak.
 void initWifiLadder() {
-  if (rtcWifiMagic != WIFI_LADDER_MAGIC) {
+  if (rtcWifiMagic != WIFI_LADDER_MAGIC || powerLossReset()) {
     wifiLadderClear();
   }
   wifiOutageSince = millis();
@@ -1028,12 +1034,14 @@ void initWifiLadder() {
   }
 }
 
-// Van Wi-Fi: 30 perc stabil kapcsolat után a Wi-Fi-kiesés lezárul.
+// Van Wi-Fi: a 48 órás határ újraindul (az csak a folyamatos kiesést méri), a lépcsőt 30 perc stabil kapcsolat zárja le.
 void wifiConnectedTick() {
   if (rtcWifiRestarted == 0) {
     return;
   }
   const uint32_t now = millis();
+  rtcWifiOutageMin = 0;
+  wifiOutageSince = now;
   if (wifiConnectedSince == 0) {
     wifiConnectedSince = (now != 0) ? now : 1;
     return;
@@ -1381,7 +1389,6 @@ void startConfigPortal() {
   }
 
   saveEventLog("AP modba valtas elott");
-  stopStatusPage();
   deviceMode = MODE_CONFIG;
   touchApDeadline();
 
@@ -1519,9 +1526,7 @@ void setup() {
   // Mentés utáni első indulás: türelmi idő csak áramszünet után jár (akkor a router is bootol).
   configProbe = (configProbe || mentesUtanUjraindult) && ssid[0] != '\0';
   if (configProbe) {
-    const esp_reset_reason_t ok = esp_reset_reason();
-    const bool aramszunetUtan = (ok == ESP_RST_POWERON || ok == ESP_RST_BROWNOUT
-                                 || ok == ESP_RST_PWR_GLITCH);
+    const bool aramszunetUtan = powerLossReset();
     if (!aramszunetUtan) {
       uiFlags.firstStart = false;
     }
@@ -1638,6 +1643,7 @@ void startRouterReset(uint8_t diag) {
     Serial.println("A sajat gateway sem elerheto - lehet, hogy rossz a statikus IP.");
     logEvent(EV_GW_UNREACHABLE, 1);
   }
+  wifiConnectedSince = 0;  // a router lekapcsol: a stabil kapcsolat órája újraindul
   printUptime();
   Serial.println("Router reset indul.");
   while (!reset_device()) {
@@ -1727,6 +1733,7 @@ void runCheckState() {
       wifiDownLogged = true;
       rtcWifiBaseResets = testState.resetEvents;
     }
+    wifiConnectedSince = 0;
     digitalWrite(wifiledPin, LOW);
 
     // A lépcső várakozása alatt percenként egy próba, különben a szokásos 3.

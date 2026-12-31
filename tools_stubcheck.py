@@ -5,12 +5,12 @@ import re, sys, pathlib
 GYOKER = pathlib.Path(__file__).resolve().parent
 hibak, ellenorzesek, nem_modellezett = [], 0, []
 
-def keres(gyokerek, veg):
-    """Az elso olyan fajl, aminek az utja a 'veg'-re vegzodik."""
+def keres(gyokerek, veg, resz=''):
+    """Az elso olyan fajl, aminek az utja a 'veg'-re vegzodik (es tartalmazza a 'resz'-t)."""
     talalt = []
     for g in gyokerek:
         talalt += [p for p in pathlib.Path(g).rglob(pathlib.PurePath(veg).name)
-                   if str(p).replace('\\', '/').endswith(veg)]
+                   if str(p).replace('\\', '/').endswith(veg) and resz in str(p)]
     if not talalt:
         hibak.append(f"NEM TALALHATO a valodi forras: {veg}")
         return None
@@ -210,6 +210,24 @@ def main():
     allit("AsyncClient::remoteIP() const -> IPAddress",
           bool(re.search(r'IPAddress remoteIP\(\) const;', at)),
           bool(re.search(r'IPAddress remoteIP\(\) const', stub_aws)))
+    ac = szoveg(keres(gyokerek, 'src/AsyncTCP.cpp'))
+    allit("AsyncWebServer::begin() nem jelzi vissza a hibat (ezert kell a state())",
+          egy(aw, r'^\s*(\w+) begin\(\);'), egy(stub_aws, r'(\w+) begin\(\) \{'))
+    allit("AsyncWebServer::state() visszateresi tipusa",
+          egy(aw, r'^\s*(\w+) state\(\) const \{'), egy(stub_aws, r'(\w+) state\(\) const \{'))
+    tb = szoveg(keres(gyokerek, 'lwip/tcpbase.h', 'esp32c3'))
+    for nev in ['CLOSED', 'LISTEN']:
+        allit(f"tcp_state {nev}", egy(tb, r'^\s*%s\s*=\s*(\d+)' % nev), egy(stub_aws, r'%s = (\d+)' % nev))
+    allit("AsyncServer::begin(): mar figyelo szervernel hatastalan",
+          bool(re.search(r'void AsyncServerImpl::begin\(\) \{\s*if \(_pcb\) \{\s*return;', ac)),
+          bool(re.search(r'if \(g_listening == this\) return;', stub_aws)))
+    allit("AsyncServer::status(): figyelo pcb nelkul 0, kulonben a pcb allapota",
+          bool(re.search(r'AsyncServerImpl::status\(\) const \{\s*if \(!_pcb\) \{\s*return 0;\s*\}\s*return _pcb->state;', ac)), True)
+    allit("AsyncTCP: nem ker SO_REUSEADDR-t (TIME_WAIT alatt a port nem foglalhato ujra)",
+          bool(ac) and 'REUSEADDR' not in ac, True)
+    msl = egy(szoveg(keres(gyokerek, 'sdkconfig', 'esp32c3')), r'^CONFIG_LWIP_TCP_MSL=(\d+)')
+    allit("lwIP TIME_WAIT = 2 * MSL", str(2 * int(msl)) if msl else None,
+          egy(stub_aws, r'TCP_TIME_WAIT_MS = (\d+);'))
     wap = szoveg(keres(gyokerek, 'libraries/WiFi/src/WiFiAP.h'))
     allit("WiFiAPClass::softAPdisconnect(bool wifioff = false)",
           bool(re.search(r'bool softAPdisconnect\(bool wifioff = false\);', wap)),

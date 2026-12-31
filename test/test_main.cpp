@@ -271,6 +271,7 @@ static void coldBoot(bool willConnect, const char* s, const char* p,
   g_gpioWakeMask = 0; g_gpioWakeMode = -1;
   g_isr.clear(); g_isrMode.clear();
   g_randomCalls = 0;
+  g_listening = nullptr; g_handlers.clear(); g_lastServedAt = 0; g_serverBeginFails = 0;
   btnResetLatched = false; btnWifiResetLatched = false;
   btnResetDownAt = 0; btnWifiResetDownAt = 0;
 
@@ -321,8 +322,9 @@ static int futtat(uint32_t maxMs, F kesz) {
   return 0;
 }
 
-// Szoftveres ujraindulas: az RTC_NOINIT tartalom es a fajlrendszer marad, minden mas elolrol.
-static void softReboot(bool willConnect) {
+// Ujraindulas megmarado RTC_NOINIT tartalommal es fajlrendszerrel, minden mas elolrol. Alapbol szoftveres;
+// "ok": mas indulasi ok (pl. rovid feszultsegeses), "elerhetoEttol": mikortol lathato a Wi-Fi.
+static void softReboot(bool willConnect, esp_reset_reason_t ok = ESP_RST_SW, uint32_t elerhetoEttol = 0) {
   const uint32_t wm = rtcWifiMagic, wo = rtcWifiOutageMin;
   const uint8_t ws = rtcWifiRestarted;
   const uint32_t hm = rtcHeapMagic, cp = rtcConfigProbe;
@@ -335,7 +337,8 @@ static void softReboot(bool willConnect) {
   g_fs = fs;
   rtcWifiMagic = wm; rtcWifiRestarted = ws; rtcWifiOutageMin = wo; rtcHeapMagic = hm; rtcConfigProbe = cp;
   rtcEvMagic = evm; rtcEvNext = evn;
-  g_resetReason = ESP_RST_SW;
+  g_resetReason = ok;
+  wifiSim.availableFrom = elerhetoEttol;
   setup();
 }
 
@@ -1095,6 +1098,15 @@ static void scE5() {
         "a mentett SSID törölve lett");
 }
 
+// Egy keres a 80-as porton; hamis, ha senki nem figyel (a bongeszo csatlakozasi hibat kapna).
+static bool webKeres(const char* ut, AsyncWebServerRequest& req) {
+  auto it = g_handlers.find(ut);
+  if (it == g_handlers.end()) it = g_handlers.find("404");
+  if (it == g_handlers.end()) return false;
+  it->second(&req);
+  return true;
+}
+
 static int postConfig(const char* ssidVal, const char* passVal,
                       const char* ipVal, const char* gwVal,
                       std::string* body = nullptr) {
@@ -1128,7 +1140,7 @@ static void scP2() {
   setup();
   std::string body;
   const char* longSsid = "012345678901234567890123456789012345";
-  const int code = postConfig(longSsid, "jelszo", "", "", &body);
+  const int code = postConfig(longSsid, "jelszo123", "", "", &body);
   CHECK(code == 500, "HTTP 500 - nem hazudik sikert");
   CHECK(!restartRequested(), "NEM indul újra, az adatok nem vesznek el");
   CHECK(body.find("SSID") != std::string::npos, "a válasz megnevezi az okot");
@@ -1137,7 +1149,7 @@ static void scP2() {
 static void scP3() {
   coldBoot(false, "", "", "", "");
   setup();
-  const int code = postConfig(nullptr, "jelszo", "", "");
+  const int code = postConfig(nullptr, "jelszo123", "", "");
   CHECK(code == 500, "HTTP 500 hiányzó SSID esetén");
   CHECK(!restartRequested(), "nem indul újra");
 }
@@ -1146,7 +1158,7 @@ static void scP4() {
   coldBoot(false, "", "", "", "");
   setup();
   std::string body;
-  const int code = postConfig("MyNetwork", "jelszo", "nem-ip-cim", "", &body);
+  const int code = postConfig("MyNetwork", "jelszo123", "nem-ip-cim", "", &body);
   CHECK(code == 500, "HTTP 500 rossz IP esetén");
   CHECK(!restartRequested(), "nem indul újra");
   CHECK(body.find("IP") != std::string::npos, "a válasz megnevezi az okot");
@@ -1159,7 +1171,7 @@ static void scP5() {
   coldBoot(false, "", "", "", "");
   setup();
   g_fsWritable = false;
-  const int code = postConfig("MyNetwork", "jelszo", "", "");
+  const int code = postConfig("MyNetwork", "jelszo123", "", "");
   CHECK(code == 500, "HTTP 500 írási hiba esetén");
   CHECK(!restartRequested(), "nem indul újra");
   g_fsWritable = true;
@@ -1282,7 +1294,7 @@ static void scX3() {
   coldBoot(false, "", "", "", "");
   setup();
   std::string s33(33, 'A');
-  CHECK(postConfig(s33.c_str(), "pw", "", "") == 500, "33 karakter már elutasítva");
+  CHECK(postConfig(s33.c_str(), "jelszo123", "", "") == 500, "33 karakter már elutasítva");
 }
 
 static void scX4() {
@@ -1307,7 +1319,7 @@ static void scX6() {
   setup();
   g_millis += 4u * 60 * 1000;
   const uint32_t before = apDeadline;
-  postConfig("Halozat", "pw", "rossz-ip", "");
+  postConfig("Halozat", "jelszo123", "rossz-ip", "");
   CHECK(apDeadline > before, "a sikertelen mentés is kitolta a határidőt");
   bool slept = false;
   const uint32_t t0 = g_millis;
@@ -2985,20 +2997,20 @@ static void scSB5() {
 static void scP17() {
   coldBoot(false, "", "", "", "");
   setup();
-  const int code = postConfig("MyNetwork", "jelszo", " 192.168.1.200 ", "192.168.1.1 ");
+  const int code = postConfig("MyNetwork", "jelszo123", " 192.168.1.200 ", "192.168.1.1 ");
   CHECK(code == 200, "szóközös IP/gateway elfogadva (vágás után)");
   CHECK(g_fs["/ip.txt"] == "192.168.1.200", "az IP vágva mentődik");
   CHECK(g_fs["/gateway.txt"] == "192.168.1.1", "a gateway vágva mentődik");
 
   const char* oversize = "192.168.1.200                    X";
-  const int code2 = postConfig("MyNetwork", "jelszo", oversize, "192.168.1.1");
+  const int code2 = postConfig("MyNetwork", "jelszo123", oversize, "192.168.1.1");
   CHECK(code2 == 500, "túlméretes IP érték hiba, nem csonkolt elfogadás");
 }
 
 static void scP18() {
   coldBoot(false, "", "", "", "");
   setup();
-  const int code = postConfig("MyNetwork", "jelszo", "   ", "  ");
+  const int code = postConfig("MyNetwork", "jelszo123", "   ", "  ");
   CHECK(code == 200, "csupa szóköz IP/gateway nem hiba");
   CHECK(g_fs["/ip.txt"].empty() && g_fs["/gateway.txt"].empty(), "DHCP-ként mentve");
 }
@@ -3007,14 +3019,55 @@ static void scP19() {
   coldBoot(false, "", "", "", "");
   setup();
   (void)beginConfigWrite();
-  const int code = postConfig("MyNetwork", "jelszo", "", "");
+  const int code = postConfig("MyNetwork", "jelszo123", "", "");
   CHECK(code == 503, "zárolt konfignál 503, nem néma felülírás");
   CHECK(!g_fs.count("/ssid.txt"), "fájl nem íródott");
   CHECK(!restartRequested(), "újraindítás sincs beütemezve");
   CHECK(configWriteInProgress(), "a más által tartott zárat nem engedte el");
   endConfigWrite();
-  const int code2 = postConfig("MyNetwork", "jelszo", "", "");
+  const int code2 = postConfig("MyNetwork", "jelszo123", "", "");
   CHECK(code2 == 200, "a zár felszabadulása után a mentés már lefut");
+}
+
+static void scP21() {
+  // Az 1-7 karakteres jelszo egyetlen WPA2/WPA3 halozaton sem lehet jo: mentes helyett magyarazat.
+  coldBoot(false, "", "", "", "");
+  setup();
+  std::string body;
+  for (const char* rovid : { "a", "1234567" }) {
+    CHECK(postConfig("Halozat", rovid, "", "", &body) == 500, "1-7 karakteres jelszo: 500");
+    CHECK(body.find("tul rovid") != std::string::npos, "a valasz megnevezi az okot");
+    CHECK(!g_fs.count("/ssid.txt") && !g_fs.count("/pass.txt") && !restartRequested(), "semmit nem irt");
+  }
+  CHECK(postConfig("Halozat", "12345678", "", "") == 200, "8 karakter mar jo");
+  clearRestartRequest();
+  CHECK(postConfig("Halozat", "", "", "") == 200 && storedPass() == "12345678",
+        "az ures mezo tovabbra is a mentett jelszot hagyja meg");
+}
+
+static void scP22() {
+  // Bajtonkent ertelmezve: az ertek kozepen levo NUL utani resz nem veszhet el csendben.
+  coldBoot(false, "", "", "", "");
+  setup();
+  struct Eset { const char* mezo; std::string ertek; const char* ip; const char* gw; };
+  const Eset esetek[] = {
+    { "ssid",    std::string("Otthon\0XY", 9),         "", "" },
+    { "ip",      std::string("192.168.1.200\0xyz", 17), "", "192.168.1.1" },
+    { "gateway", std::string("192.168.1.1\0xyz", 15),   "192.168.1.200", "" },
+    { "ip",      std::string("\0", 1),                 "", "" },
+    { "gateway", std::string("\0", 1),                 "", "" },
+    { "pass",    std::string("jelszo123\0xyz", 13),    "", "" },
+  };
+  for (const Eset& e : esetek) {
+    AsyncWebServerRequest req;
+    const std::string mezo = e.mezo;
+    if (mezo != "ssid") req.addParam("ssid", "Halozat");
+    if (mezo != "ip") req.addParam("ip", e.ip);
+    if (mezo != "gateway") req.addParam("gateway", e.gw);
+    req.addRawParam(e.mezo, e.ertek);
+    CHECK(webKeres("/#2", req) && req._code == 500, (mezo + ": NUL az ertekben -> 500").c_str());
+  }
+  CHECK(!g_fs.count("/ssid.txt") && !restartRequested(), "semmit nem irt");
 }
 
 static void scP20() {
@@ -3826,6 +3879,8 @@ static void scNV5() {
     CHECK(req._body.find("<table") != std::string::npos,
           "es van is mit mutatnia");
     CHECK(elozoDb > 0, "a fajlban tenyleg volt bejegyzes");
+    CHECK(req._body.find("Aramtalanitas utan csak a \"fajl\" forrasu sorok maradnak meg") != std::string::npos,
+          "es a lablec is ezt mondja");
   }
 }
 
@@ -4239,7 +4294,7 @@ static void scLOG7() {
   CHECK(fajlSor == EVFILE_SIZE_C, "es mind a 128 fajl-sor is - nincs tobbe ablak");
   CHECK(sorok == EVFILE_SIZE_C + EVLOG_SIZE_C, "osszesen 160 sor");
 
-  const size_t becsult = 2600 + sorok * 120;
+  const size_t becsult = 3400 + sorok * 120;  // LOG_PAGE_FIX_BYTES + sorok * LOG_PAGE_ROW_BYTES
   printf("     [info] becsult puffer %zu bajt, tenyleges lap %u bajt\n",
          becsult, (unsigned)meret);
   CHECK(meret < becsult, "a becsult puffer fedezi a tenyleges lapot");
@@ -6858,6 +6913,24 @@ static void scAPP5() {
   CHECK(relayPulses() == 0, "nincs reset");
 }
 
+static void scAPP7() {
+  // Az AP elindul, de a webszerver nem (pl. foglalt port, keves memoria): nem alszik el, 10 mp mulva ujraprobalja.
+  coldBoot(false, "", "", "", "");
+  g_serverBeginFails = 2;
+  setup();
+  CHECK(wifiSim.apRunning && g_listening == nullptr, "az AP fut, a szerver nem");
+  CHECK(serialHas("webszerver nem indult el"), "a soros porton latszik");
+  CHECK(!serialHas("AP IP address:"), "nincs hamis sikerjelzes");
+  const uint32_t t0 = g_millis;
+  const int r = futtat(60u * 1000, [] { return g_listening != nullptr; });
+  printf("     [info] a szerver %u mp mulva indult el\n", (unsigned)((g_millis - t0) / 1000));
+  CHECK(r == 0 && g_listening != nullptr && g_millis - t0 <= 21000, "ket ujraproba utan el");
+  AsyncWebServerRequest req;
+  CHECK(webKeres("/#1", req) && req._code == 200, "az urlap elerheto");
+  CHECK(apDeadline - g_millis > 299000, "a teljes 5 perc rendelkezesre all");
+  CHECK(futtat(6u * 60 * 1000, [] { return false; }) == 1, "tetlenseg utan alszik, mint maskor");
+}
+
 static void scAPP6() {
   coldBoot(false, "", "", "", "");
   g_fsWritable = false;
@@ -7021,6 +7094,7 @@ static void scRD9() {
   const uint16_t ce = rtcCarryResetEvents;
   coldBoot(true, "TestNet", "pw", "", "");
   rtcHeapMagic = hm; rtcHeapRestarts = hr; rtcCarryResetEvents = ce;
+  g_resetReason = ESP_RST_SW;
   setup();
   CHECK(testState.resetEvents == 2 && testState.outage, "a szamlalo es a kieses atjott");
   monitorUzembe();
@@ -7635,14 +7709,11 @@ static void scWFL12() {
         "a kovetkezo reset 30 perccel az elso utan, nem 2 perccel a visszacsatlakozas utan");
 }
 
-extern std::map<std::string, ArRequestHandlerFunction> g_statusHandlers;
-extern bool g_statusServerRunning;
-
 static std::string allapotLap(IPAddress honnan, int* kod = nullptr) {
   AsyncWebServerRequest req;
   req._client._remote = honnan;
-  g_statusHandlers["/#1"](&req);
-  if (kod) *kod = req._code;
+  const bool elt = webKeres("/#1", req);
+  if (kod) *kod = elt ? req._code : 0;
   return req._body;
 }
 
@@ -7651,7 +7722,7 @@ static void scST1() {
   coldBoot(true, "TestNet", "TitkosJelszo123", "", "");
   setup();
   monitorUzembe();
-  CHECK(g_statusServerRunning, "monitor modban fut az allapotoldal");
+  CHECK(g_listening != nullptr, "monitor modban fut az allapotoldal");
   int kod = 0;
   const std::string b = allapotLap(IPAddress(192, 168, 1, 50), &kod);
   CHECK(kod == 200, "a helyi halozatrol 200");
@@ -7661,9 +7732,6 @@ static void scST1() {
   CHECK(b.find("TitkosJelszo123") == std::string::npos && b.find("TestNet") == std::string::npos,
         "sem a jelszo, sem az SSID nincs az oldalon");
   CHECK(b.find("<form") == std::string::npos, "nincs urlap");
-  bool post = false;
-  for (auto& h : g_statusHandlers) if (h.first.find("#2") != std::string::npos) post = true;
-  CHECK(!post, "POST kezelo sincs: csak olvashato");
 }
 
 static void scST2() {
@@ -7696,15 +7764,75 @@ static void scST3() {
 }
 
 static void scST4() {
-  // AP modban az allapotoldal leall (a portal veszi at a 80-as portot); ismeretlen ut 404.
+  // AP modban a 80-as porton mar a beallito portal valaszol; ismeretlen ut 404.
   coldBoot(true, "TestNet", "pw", "", "");
   setup();
   monitorUzembe();
   AsyncWebServerRequest req;
-  g_statusHandlers["404"](&req);
-  CHECK(req._code == 404, "ismeretlen ut: 404");
+  CHECK(webKeres("/nincs#1", req) && req._code == 404, "ismeretlen ut: 404");
+  g_millis += 5u * 60 * 1000;  // a korabbi kapcsolatok maradvanya se szamitson
   startConfigPortal();
-  CHECK(!g_statusServerRunning, "AP modban az allapotoldal nem fut");
+  int kod = 0;
+  const std::string b = allapotLap(IPAddress(192, 168, 4, 2), &kod);
+  CHECK(kod == 200 && b.find("Router figyelo - allapot") == std::string::npos
+        && b.find("name=\"ssid\"") != std::string::npos, "AP modban az allapotoldal helyett az urlap jon");
+}
+
+static void scST8() {
+  // Normal uzemben csak az allapotoldal letezik: nincs mentes, /log es /ping, es semmi nem tolja ki az AP hataridejet.
+  coldBoot(true, "TestNet", "TitkosJelszo1", "", "");
+  setup();
+  monitorUzembe();
+  const auto fs = g_fs;
+  const uint32_t hatarido = apDeadline;
+  AsyncWebServerRequest post;
+  post._client._remote = IPAddress(192, 168, 1, 50);
+  post.addParam("ssid", "TamadoHalozat");
+  post.addParam("pass", "tamadojelszo");
+  CHECK(webKeres("/#2", post) && post._code == 404, "a mentes (POST /) 404");
+  CHECK(g_fs == fs && std::string(ssid) == "TestNet" && !restartRequested(),
+        "semmit nem irt, nem indul ujra");
+  for (const char* ut : { "/log#1", "/ping#1" }) {
+    AsyncWebServerRequest req;
+    req._client._remote = IPAddress(192, 168, 1, 50);
+    CHECK(webKeres(ut, req) && req._code == 404, ut);
+  }
+  CHECK(apDeadline == hatarido, "az AP hataridot nem mozditotta");
+}
+
+// Nyitva hagyott allapotoldal a kieses alatti sajat halozaton: a bongeszo 60 mp-enkent ujratolti.
+static uint32_t bongeszoKovetkezo = 0;
+static void bongeszoFrissit() {
+  if (deviceMode != (DeviceMode)0 || !outageApActive() || (int32_t)(g_millis - bongeszoKovetkezo) < 0) return;
+  bongeszoKovetkezo = g_millis + 60000;
+  allapotLap(IPAddress(192, 168, 4, 2));
+}
+
+static void scST9() {
+  // A kieses alatti halozaton nezik az allapotoldalt, kozben a router uj jelszoval jon vissza: AP mod.
+  // A lapbetoltesek utan a 80-as portot 2 percig nem lehet ujra megnyitni, a beallito portalnak megis elnie kell.
+  wflIndit();
+  g_fs["/outageap.txt"] = "1"; outageApEnabled = true;
+  futtatUjraindulassal(10u * 60 * 1000, false, [] { return outageApActive(); });
+  CHECK(outageApActive(), "kieses alatti sajat halozat");
+  bongeszoKovetkezo = g_millis;
+  g_onDelay = bongeszoFrissit;
+  futtat(60u * 1000, [] { return false; });
+  wifiSim.authFail = true;  // a router uj jelszoval jott vissza
+  futtat(60u * 60 * 1000, [] { return deviceMode == (DeviceMode)1; });
+  g_onDelay = nullptr;
+  printf("     [info] az utolso lapbetoltestol az AP modig: %u mp\n", (unsigned)((g_millis - g_lastServedAt) / 1000));
+  CHECK(deviceMode == (DeviceMode)1 && wifiSim.apRunning && g_millis - g_lastServedAt < TCP_TIME_WAIT_MS,
+        "rossz jelszo: AP mod, 2 percen belul az utolso lapbetoltes utan");
+  AsyncWebServerRequest urlap;
+  CHECK(webKeres("/#1", urlap) && urlap._code == 200
+        && urlap._body.find("name=\"ssid\"") != std::string::npos, "a beallito urlap elerheto");
+  AsyncWebServerRequest naplo;
+  CHECK(webKeres("/log#1", naplo) && naplo._code == 200, "a /log is");
+  AsyncWebServerRequest ment;
+  ment.addParam("ssid", "TestNet");
+  ment.addParam("pass", "ujjelszo123");
+  CHECK(webKeres("/#2", ment) && ment._code == 200, "es menteni is lehet");
 }
 
 static void scST5() {
@@ -8055,6 +8183,119 @@ static void scWFL13() {
   CHECK(relayPulses() > 0 && wifiLadderLevel() == 2, "az elso Wi-Fi miatti router reset utan: 2. fok");
 }
 
+static void scWFL14() {
+  // Ingadozo Wi-Fi 60 oran at: 20 perc van, 10 perc nincs. Sosem hianyzik folyamatosan 48 orat, tehat
+  // nem mehet AP modba (ott 5 perc utan veglegesen elaludna, es a router felugyelet nelkul maradna).
+  wflIndit();
+  const uint32_t t0 = g_millis;
+  const uint32_t ORA = 3600000u;
+  bool van = false;  // a wflIndit() kieseskent hagyja ott
+  int ujra = 0, valtas = 0;
+  bool alvas = false;
+  while (g_millis - t0 < 60 * ORA && deviceMode == (DeviceMode)0 && !alvas) {
+    const uint32_t hossz = (van ? 20u : 10u) * 60 * 1000;
+    const uint32_t k = g_millis;
+    while (g_millis - k < hossz && deviceMode == (DeviceMode)0 && !alvas) {
+      const int r = futtat(hossz - (g_millis - k), [] { return deviceMode != (DeviceMode)0; });
+      if (r == 2) { ujra++; softReboot(van); }
+      if (r == 1) alvas = true;
+    }
+    van = !van; valtas++;
+    wifiSim.willConnect = van; wifiSim.begun = false;
+  }
+  printf("     [info] %.1f ora, %d valtas, %d ESP-ujrainditas, vegul mode=%d\n",
+         (g_millis - t0) / (double)ORA, valtas, ujra, (int)deviceMode);
+  CHECK(!alvas && deviceMode == (DeviceMode)0, "60 ora utan is figyel, nem ment AP modba");
+  CHECK(evCount(EVC_AP_MODE, 3) == 0, "nincs AP MODE 3 a naploban");
+
+  // Az ujraindulason atvitt kieses-hossz is lezarul, ha utana volt kapcsolat.
+  wflIndit();
+  futtat(10u * 60 * 1000, [] { return false; });
+  rtcWifiOutageMin = 47 * 60;  // egy 47 oras kieses kozbeni (heap miatti) ujraindulas ennyit ment el
+  softReboot(true);
+  futtat(5u * 60 * 1000, [] { return false; });
+  CHECK(WiFi.status() == WL_CONNECTED && rtcWifiRestarted == 1, "5 percre visszajott");
+  wifiSim.willConnect = false; wifiSim.begun = false;
+  const int r = futtat(3u * ORA, [] { return deviceMode != (DeviceMode)0; });
+  CHECK(r == 0 && deviceMode == (DeviceMode)0, "az uj kieses elso oraiban nem megy AP modba");
+}
+
+static void scWFL15() {
+  // A lepcsot 30 perc FOLYAMATOS kapcsolat zarja le: egy rovid kieses ujrainditja az orajat.
+  wflIndit();
+  futtat(10u * 60 * 1000, [] { return false; });
+  softReboot(true);
+  futtat(20u * 60 * 1000, [] { return false; });
+  CHECK(wifiLadderLevel() == 1, "20 perc utan a lepcso meg el");
+  WiFi.disconnect(true); wifiSim.begun = false;  // egy pillanatra kiesik, az elso proba visszahozza
+  g_serialLog.clear();
+  futtat(3u * 60 * 1000, [] { return serialHas("Successful Test"); });
+  CHECK(serialHas("WiFi disconnected before test!") && serialHas("Successful Test"), "rovid kieses, visszajott");
+  const uint32_t vissza = g_millis;
+  futtat(15u * 60 * 1000, [] { return false; });
+  CHECK(wifiLadderLevel() == 1, "15 perccel a rovid kieses utan a lepcso meg el (az elso kapcsolattol mar 38 perc telt el)");
+  futtat(20u * 60 * 1000, [] { return wifiLadderLevel() == 0; });
+  const double perc = (g_millis - vissza) / 60000.0;
+  printf("     [info] a rovid kieses utan %.1f perccel nullazodott\n", perc);
+  CHECK(wifiLadderLevel() == 0 && perc >= 29.0 && perc <= 32.0, "30 perc folyamatos kapcsolat utan nullazodik");
+
+  // Ugyanez, ha kozben a router internethiba miatti resetje szakitja meg a kapcsolatot.
+  wflIndit();
+  futtat(10u * 60 * 1000, [] { return false; });
+  softReboot(true);
+  futtat(20u * 60 * 1000, [] { return false; });
+  CHECK(wifiLadderLevel() == 1, "20 perc utan a lepcso meg el");
+  g_httpFailMs = 10000;
+  auto r = ftJatszik(4, [](uint32_t) { return FtPerc{ false, false, false }; });
+  CHECK(r.size() == 1, "kozben router reset (az internet es a router sem valaszolt)");
+  g_serialLog.clear();
+  const uint32_t resetUtan = g_millis;
+  ftJatszik(12, [](uint32_t) { return FtPerc{ true, true, true }; });
+  CHECK(serialHas("Successful Test") && rtcWifiRestarted == 1,
+        "helyreallt; az elso kapcsolattol mar 36 perc telt el, a Wi-Fi-kieses megsem zarult le");
+  ftJatszik(25, [](uint32_t) { return FtPerc{ true, true, true }; });
+  printf("     [info] a reset utan %.0f perccel: a kieses-jelzo %u\n", (g_millis - resetUtan) / 60000.0, (unsigned)rtcWifiRestarted);
+  CHECK(rtcWifiRestarted == 0, "30 perc uj, folyamatos kapcsolat utan igen");
+}
+
+static void scWFL16() {
+  // A rele kapcsolasakor minden alkalommal leesik az ESP tapfeszultsege; a router 4 perc alatt bootol.
+  // Az RTC-jelzo ezt tuleli, de a router is ujraindult: jar a turelmi ido, kulonben 2-3 percenkent ujabb
+  // aramtalanitas jonne, es a router sosem allna fel.
+  for (esp_reset_reason_t ok : { ESP_RST_BROWNOUT, ESP_RST_PWR_GLITCH }) {
+    wflIndit();
+    const uint32_t t0 = g_millis;
+    int resetek = 0;
+    uint32_t elerheto = 0xFFFFFFFFu;
+    bool megjott = false;
+    while (g_millis - t0 < 60u * 60 * 1000 && !megjott) {
+      const int elotte = relayPulses();
+      const int r = futtat(60u * 60 * 1000 - (g_millis - t0),
+                           [&] { return relayPulses() > elotte || (resetek > 0 && serialHas("Successful Test")); });
+      if (r == 2) { softReboot(false); continue; }
+      if (r == 1 || relayPulses() <= elotte) { megjott = r == 0 && serialHas("Successful Test"); break; }
+      resetek++;
+      elerheto = g_millis + 4u * 60 * 1000;
+      softReboot(true, ok, elerheto);
+    }
+    printf("     [info] ok=%d: %d router reset, %.1f perc alatt %s\n", (int)ok, resetek,
+           (g_millis - t0) / 60000.0, megjott ? "helyreallt" : "NEM allt helyre");
+    CHECK(megjott && resetek == 1, "egyetlen reset utan kivarja a routert, es helyreall");
+  }
+}
+
+static void scWFL17() {
+  // Feszultsegeses utan ugyanaz a tiszta lap jar, mint bekapcsolaskor.
+  for (esp_reset_reason_t ok : { ESP_RST_BROWNOUT, ESP_RST_PWR_GLITCH }) {
+    wflIndit();
+    futtatUjraindulassal(20u * 60 * 1000, false, [] { return wifiLadderLevel() == 2; });
+    rtcWdtMagic = 0x42415A53UL; rtcWdtResets = 2; rtcHeapRestarts = 2;
+    softReboot(false, ok);
+    CHECK(uiFlags.firstStart && wifiLadderLevel() == 0, "10 perces turelem, a Wi-Fi-lepcso torolve");
+    CHECK(rtcWdtResets == 0 && rtcHeapRestarts == 0, "a watchdog- es heap-szamlalo is nullarol indul");
+  }
+}
+
 // Mentes utan a megadott bontasi okkal bukik a csatlakozas; visszaadja a futtat() eredmenyet.
 static int mentesUtanBontassal(uint8_t ok) {
   coldBoot(false, "", "", "", "");
@@ -8244,6 +8485,8 @@ static const Scenario kScenarios[] = {
   { "P18: csupa szóköz IP/gateway = DHCP, nem hiba", scP18 },
   { "P19: zárolt konfignál a webes mentés 503-mal hátrál", scP19 },
   { "P20: részleges POST a mentett statikus párral konzisztens", scP20 },
+  { "P21: tul rovid (1-7 karakteres) jelszo: hibauzenet, nem ment", scP21 },
+  { "P22: NUL karakter az ertekben: elutasitva, nem csonkolva mentve", scP22 },
   { "WR1: fájlírás közben nem indul újra (halasztott újraindítás)", scWR1 },
   { "WR2: fájlírás közben nem alszik el", scWR2 },
   { "WR3: a várakozás korlátos, beragadt jelző nem fagyaszt le", scWR3 },
@@ -8488,7 +8731,7 @@ static const Scenario kScenarios[] = {
   { "ST1: allapotoldal normal uzemben: szamlalok, esemenyek, titok nelkul", scST1 },
   { "ST2: allapotoldal mas halozatrol: 403", scST2 },
   { "ST3: allapotoldal kieses kozben: hiba es resetszam", scST3 },
-  { "ST4: AP modban az allapotoldal leall; ismeretlen ut 404", scST4 },
+  { "ST4: AP modban a 80-as porton mar a beallito portal valaszol; ismeretlen ut 404", scST4 },
   { "ST5: allapotoldal: csak az utolso 20 esemeny", scST5 },
   { "ST6: allapotoldal: a Wi-Fi kiesese es visszajotte", scST6 },
   { "QH8: hidegindulasnal ejjel a Wi-Fi miatti reset is var", scQH8 },
@@ -8500,6 +8743,8 @@ static const Scenario kScenarios[] = {
   { "OA6: hidegindulas halott routerrel: a turelmi ido utan AP", scOA6 },
   { "OA7: ha a sajat halozat nem indul el, a lepcso fut tovabb", scOA7 },
   { "ST7: allapotoldal: Wi-Fi kieses kozben a sajat halozatrol; Internet sor DNS-reset utan", scST7 },
+  { "ST8: normal uzemben nincs mentes, /log es /ping", scST8 },
+  { "ST9: az allapotoldal hasznalata utan is elindul a beallito portal", scST9 },
   { "CP1: mentes utan elerhetetlen halozat: a beallitas marad, AP mod", scCP1 },
   { "CP2: mentes utan csatlakozik: a megszokott szabalyok", scCP2 },
   { "CP3: az AP 5 perc utan alszik; gombos ebredeskor a proba turelem nelkul ismetlodik", scCP3 },
@@ -8509,6 +8754,10 @@ static const Scenario kScenarios[] = {
   { "CP7: jelzo nelkul normal indulas; a wifireset a jelzot is torli", scCP7 },
   { "CP8: proba kozbeni szoftveres ujraindulas: nincs turelmi ido", scCP8 },
   { "WFL13: a Wi-Fi-lepcso foka csak a kieses alatti reseteket szamolja", scWFL13 },
+  { "WFL14: ingadozo Wi-Fi 60 oran at: nem megy AP modba", scWFL14 },
+  { "WFL15: a lepcsot 30 perc folyamatos kapcsolat zarja le", scWFL15 },
+  { "WFL16: feszultsegeses a rele kapcsolasakor: nincs reset-kor", scWFL16 },
+  { "WFL17: feszultsegeses utan tiszta lap, mint bekapcsolaskor", scWFL17 },
   { "CP9: mentes utan WPA2 rossz jelszo (15, 204, 202): torles, AP MODE 5", scCP9 },
   { "CP10: mentes utan nem talalhato halozat (201): a beallitas marad, AP MODE 6", scCP10 },
   { "CP11: normal uzemben a kezfogas-idotullepes nem torol", scCP11 },
@@ -8527,6 +8776,7 @@ static const Scenario kScenarios[] = {
   { "APP4: azonos jelszo, egyedi halozatnev", scAPP4 },
   { "APP5: AP inditasi hiba, majd ujraproba", scAPP5 },
   { "APP6: nem irhato fajlrendszer mellett is indul a portal", scAPP6 },
+  { "APP7: a webszerver nem indul el: ujraproba, nincs alvas", scAPP7 },
 };
 
 struct Result { int checks, failures; };
